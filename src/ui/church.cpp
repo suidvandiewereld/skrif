@@ -391,9 +391,8 @@ void App::buildReadingsDoc() {
 
 Date App::today() const {
     if (todayFixed_) return todayDate_;
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    return Date{st.wYear, st.wMonth, st.wDay};
+    LocalDate now = localDate();
+    return Date{now.year, now.month, now.day};
 }
 
 void App::buildTodayDoc() {
@@ -621,15 +620,15 @@ ObLayout obLayout(Gfx& g, float W, float H, Lang lang, float seal) {
     TextStyle s;
     s.size = 17;
     s.nowrap = true;
-    float bw = g.layoutWidth(g.layout(lang == Lang::Afrikaans ? L"Begin lees" : L"Begin reading", s, 400).Get());
-    float cw = g.layoutWidth(g.layout(lang == Lang::Afrikaans ? L"Kanselleer" : L"Cancel", s, 400).Get());
+    float bw = g.layoutWidth(g.layout(lang == Lang::Afrikaans ? L"Begin lees" : L"Begin reading", s, 400));
+    float cw = g.layoutWidth(g.layout(lang == Lang::Afrikaans ? L"Kanselleer" : L"Cancel", s, 400));
     float by = L.items[5].b() + 34;
     L.begin = Rect{L.listX, by, bw + 64, 40};
     L.cancel = Rect{L.listX + bw + 92, by, cw + 8, 40};
     TextStyle ls;
     ls.size = 13.5f;
     ls.nowrap = true;
-    float ew = g.layoutWidth(g.layout(L"English", ls, 200).Get()), aw = g.layoutWidth(g.layout(L"Afrikaans", ls, 200).Get());
+    float ew = g.layoutWidth(g.layout(L"English", ls, 200)), aw = g.layoutWidth(g.layout(L"Afrikaans", ls, 200));
     float rx = L.x0 + L.maxW;
     L.langs[1] = Rect{rx - aw, L.y0 + 6, aw, 24};
     L.langs[0] = Rect{rx - aw - 22 - ew, L.y0 + 6, ew, 24};
@@ -643,17 +642,6 @@ const TextStyle& bodyStyle() {
 
 }
 
-static std::string readText(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return {};
-    std::string s;
-    char buf[8192];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    fclose(f);
-    return s;
-}
-
 static std::string hex(const Color& c) {
     char b[8];
     snprintf(b, sizeof(b), "#%02x%02x%02x", int(std::lround(c.r * 255)), int(std::lround(c.g * 255)), int(std::lround(c.b * 255)));
@@ -664,17 +652,17 @@ static void recolour(std::string& s, const char* from, const std::string& to) {
     for (size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size()) s.replace(at, strlen(from), to);
 }
 
-ID2D1Bitmap* App::emblemSprite(int choice, int layer, bool dark, float size, float& dip) {
+Bitmap App::emblemSprite(int choice, int layer, bool dark, float size, float& dip) {
     static const wchar_t* kLayer[3] = {L"-mark.svg", L"-ring.svg", L"-field.svg"};
     Onboard::Sprite& s = onboard_.sprites[(choice * 4 + layer) * 2 + (dark ? 1 : 0)];
     float px = std::round(size * g_.scale());
     if (s.bmp && s.px == px) {
         dip = s.dip;
-        return s.bmp.Get();
+        return s.bmp;
     }
     int file = layer == 3 ? 0 : layer;
     std::string& text = onboard_.svg[choice * 3 + file];
-    if (text.empty()) text = readText(base_ + L"\\content\\emblems\\" + widen(traditionKey(kChoices[choice].t)) + kLayer[file]);
+    if (text.empty()) text = readFile(base_ + L"/content/emblems/" + widen(traditionKey(kChoices[choice].t)) + kLayer[file]);
     if (text.empty()) return nullptr;
     Theme th = dark ? darkTheme() : lightTheme();
     std::string svg = text;
@@ -685,7 +673,7 @@ ID2D1Bitmap* App::emblemSprite(int choice, int layer, bool dark, float size, flo
     s.bmp = g_.svgSprite(svg, size, s.dip);
     s.px = px;
     dip = s.dip;
-    return s.bmp.Get();
+    return s.bmp;
 }
 
 void App::drawEmblem(int choice, int layer, float x, float y, float size, float opacity, float angle, float scale) {
@@ -694,14 +682,14 @@ void App::drawEmblem(int choice, int layer, float x, float y, float size, float 
         float op = opacity * (dark ? mixDark : 1 - mixDark);
         if (op <= 0.003f) continue;
         float dip = 0;
-        ID2D1Bitmap* b = emblemSprite(choice, layer, dark == 1, size, dip);
+        Bitmap b = emblemSprite(choice, layer, dark == 1, size, dip);
         if (!b) continue;
         if (std::fabs(angle) < 0.002f && std::fabs(scale - 1) < 0.0005f) {
             g_.drawSprite(b, x, y, dip, dip, op);
             continue;
         }
-        D2D1_POINT_2F c = D2D1::Point2F(x + size * 0.5f, y + size * 0.5f);
-        g_.pushTransform(D2D1::Matrix3x2F::Scale(scale, scale, c) * D2D1::Matrix3x2F::Rotation(angle, c));
+        Point c{x + size * 0.5f, y + size * 0.5f};
+        g_.pushTransform(Affine::scale(scale, c) * Affine::rotate(angle, c));
         g_.drawSprite(b, x, y, dip, dip, op, false);
         g_.resetTransform();
     }
@@ -728,7 +716,7 @@ void App::drawOnboarding() {
             float tallest = 0;
             for (const Choice& ch : kChoices) {
                 float yy = 50;
-                for (const Effect& e : effectsOf(ch.t)) yy += 22 + g_.layoutHeight(g_.layout(widen(e.text[af]), bs, L.textW).Get()) + 16;
+                for (const Effect& e : effectsOf(ch.t)) yy += 22 + g_.layoutHeight(g_.layout(widen(e.text[af]), bs, L.textW)) + 16;
                 tallest = std::max(tallest, yy);
             }
             if (L.listTop + tallest <= H - 40 && L.sealY + s + 104 <= H - 24) break;
@@ -749,8 +737,8 @@ void App::drawOnboarding() {
         hs.size = 40;
         hs.leading = 1.15f;
         auto head = g_.layout(af ? L"Saam met watter kerk lees jy?" : L"Which church do you read with?", hs, L.maxW - 260);
-        g_.text(head.Get(), L.x0, L.y0 + lift + (1 - s0) * 12, alpha(t.ink, s0));
-        float hh = g_.layoutHeight(head.Get());
+        g_.text(head, L.x0, L.y0 + lift + (1 - s0) * 12, alpha(t.ink, s0));
+        float hh = g_.layoutHeight(head);
         TextStyle ss;
         ss.size = 16;
         ss.leading = 1.5f;
@@ -758,7 +746,7 @@ void App::drawOnboarding() {
                                 : L"Skrif arranges the books, the margins, the notes on disputed passages and the calendar for that church. Type church in the search bar to change it later.",
                              ss, std::min(720.0f, L.maxW - 260));
         float s1 = stagger(1);
-        g_.text(sub.Get(), L.x0, L.y0 + hh + 14 + lift + (1 - s1) * 12, alpha(t.soft, s1));
+        g_.text(sub, L.x0, L.y0 + hh + 14 + lift + (1 - s1) * 12, alpha(t.soft, s1));
     }
     TextStyle ls;
     ls.size = 13.5f;
@@ -839,10 +827,10 @@ void App::drawOnboarding() {
     es.tracking = 0.6f;
     for (const Effect& e : effectsOf(shown.t)) {
         auto body = g_.layout(widen(e.text[af]), bs, L.textW);
-        float bh = g_.layoutHeight(body.Get());
+        float bh = g_.layoutHeight(body);
         if (y + 22 + bh > H - 24) break;
         g_.label(widen(e.label[af]), es, L.textX, y, 400, t.rubric);
-        g_.text(body.Get(), L.textX, y + 22, t.soft);
+        g_.text(body, L.textX, y + 22, t.soft);
         y += 22 + bh + 16;
     }
     {
@@ -852,8 +840,8 @@ void App::drawOnboarding() {
         ms.leading = 1.4f;
         ms.center = true;
         auto motto = g_.layout(widen(shown.motto[af]), ms, S + 24);
-        g_.text(motto.Get(), L.sealX - 12, cy, t.soft);
-        cy += g_.layoutHeight(motto.Get()) + 5;
+        g_.text(motto, L.sealX - 12, cy, t.soft);
+        cy += g_.layoutHeight(motto) + 5;
         TextStyle rs;
         rs.size = 13;
         rs.leading = 1.45f;
@@ -861,7 +849,7 @@ void App::drawOnboarding() {
         std::wstring src = widen(shown.source[af]);
         if (shown.year[af][0]) src += L"\n" + widen(shown.year[af]);
         auto ref = g_.layout(src, rs, S + 24);
-        g_.text(ref.Get(), L.sealX - 12, cy, t.faint);
+        g_.text(ref, L.sealX - 12, cy, t.faint);
     }
     g_.popOpacity();
     o.begin = L.begin;
@@ -874,20 +862,20 @@ void App::drawOnboarding() {
     std::wstring begin = af ? L"Begin lees" : L"Begin reading";
     float by = L.begin.y;
     g_.label(begin, bt, L.begin.x, by + 8, 400, alpha(mix(t.soft, t.ink, 0.6f + 0.4f * bl), sb));
-    float bw = g_.layoutWidth(g_.layout(begin, bt, 400).Get());
+    float bw = g_.layoutWidth(g_.layout(begin, bt, 400));
     g_.fill(Rect{L.begin.x, by + 35, bw * sb, 1.2f + 0.8f * bl}, t.rubric);
     g_.label(L"Enter", ls, L.begin.x + bw + 14, by + 11, 100, alpha(t.faint, sb));
     if (!o.first) g_.label(af ? L"Kanselleer" : L"Cancel", bt, L.cancel.x, by + 8, 200, alpha(o.cancelHot ? t.soft : t.faint, sb));
     g_.popOpacity();
 }
 
-bool App::onboardingKey(WPARAM vk) {
+bool App::onboardingKey(int vk) {
     if (!onboard_.open) return false;
     switch (vk) {
-        case VK_UP: onboard_.sel = (onboard_.sel + 5) % 6; break;
-        case VK_DOWN: case VK_TAB: onboard_.sel = (onboard_.sel + 1) % 6; break;
-        case VK_RETURN: closeOnboarding(true); return true;
-        case VK_ESCAPE: closeOnboarding(false); return true;
+        case key::Up: onboard_.sel = (onboard_.sel + 5) % 6; break;
+        case key::Down: case key::Tab: onboard_.sel = (onboard_.sel + 1) % 6; break;
+        case key::Return: closeOnboarding(true); return true;
+        case key::Escape: closeOnboarding(false); return true;
         default: return true;
     }
     invalidate();

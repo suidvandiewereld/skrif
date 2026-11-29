@@ -9,7 +9,7 @@
 #include "../core/tradition.h"
 #include "../core/userdata.h"
 #include <set>
-#include "gfx.h"
+#include "host.h"
 #include <array>
 #include <deque>
 #include <functional>
@@ -39,8 +39,6 @@ struct Marked {
 };
 
 Marked decodeMarked(std::string_view stored, bool wantMap);
-std::wstring clipboardText(HWND hwnd);
-void setClipboardText(HWND hwnd, const std::wstring& text);
 
 struct Action {
     enum Kind { None, Go, Word, Strong, WordSearch, Conf, Query, Lemma, Mode, Book, Command, Parallel, Place, Journey, Reading, Expand };
@@ -59,7 +57,7 @@ struct Cell {
         int token = -1;
     };
     int source = 0;
-    ComPtr<IDWriteTextLayout> layout;
+    Layout layout;
     std::vector<Word> words;
     float h = 0;
     bool rtl = false;
@@ -77,10 +75,10 @@ struct Row {
     int span = 1;
     bool para = false;
     std::wstring head;
-    ComPtr<IDWriteTextLayout> number;
+    Layout number;
     std::vector<Cell> cells;
     std::vector<MarginItem> left, right;
-    ComPtr<IDWriteTextLayout> leftL, rightL, leftAll, rightAll;
+    Layout leftL, rightL, leftAll, rightAll;
     int leftShown = 0, rightShown = 0;
     bool marginsOpen = false;
     float textH = 0, gapBefore = 0;
@@ -91,7 +89,7 @@ struct Row {
 struct ChapterBlock {
     int chapter = 0;
     float y = 0, h = 0, headH = 0;
-    ComPtr<IDWriteTextLayout> heading, bookLine;
+    Layout heading, bookLine;
     float bookLineY = 0, bookLineH = 0;
     std::vector<Row> rows;
 };
@@ -109,7 +107,7 @@ struct TextEdit {
     std::wstring text;
     int caret = 0, anchor = 0;
     bool multiline = false;
-    ComPtr<IDWriteTextLayout> layout;
+    Layout layout;
     float width = 0;
     bool dirty = true;
 
@@ -118,7 +116,7 @@ struct TextEdit {
     void insert(const std::wstring& s);
     void erase(bool forward);
     std::wstring selection() const;
-    bool key(WPARAM vk, bool ctrl, bool shift, Gfx& g, HWND hwnd);
+    bool press(int vk, bool ctrl, bool shift, Gfx& g, Host* host);
     void ensure(Gfx& g, const TextStyle& st, float w);
     void draw(Gfx& g, float x, float y, const Theme& t, bool focused, double time);
     void click(Gfx& g, float x, float y, bool extend);
@@ -143,9 +141,9 @@ struct Block {
         Action act;
     };
     std::vector<Link> links;
-    ComPtr<IDWriteTextLayout> layout;
+    Layout layout;
     std::wstring label;
-    ComPtr<IDWriteTextLayout> labelLayout;
+    Layout labelLayout;
     float indent = 0, y = 0, h = 0;
     Action act;
     int rowCount = 0;
@@ -154,7 +152,7 @@ struct Block {
 };
 
 struct InterWord {
-    ComPtr<IDWriteTextLayout> word, translit, gloss, morph;
+    Layout word, translit, gloss, morph;
     float x = 0, y = 0, w = 0, h = 0;
     int index = 0;
     bool shown = true;
@@ -182,7 +180,7 @@ struct SynNumUI {
 };
 
 struct SynCellUI {
-    ComPtr<IDWriteTextLayout> layout;
+    Layout layout;
     std::vector<SynWordUI> words;
     std::vector<SynNumUI> nums;
     float h = 0;
@@ -195,7 +193,7 @@ struct SynRowUI {
 };
 
 struct SynNote {
-    ComPtr<IDWriteTextLayout> layout;
+    Layout layout;
     struct Link {
         uint32_t start, len;
         Span span;
@@ -214,9 +212,9 @@ struct SynState {
     std::vector<SynSource> sources;
     Synopsis syn;
     std::vector<std::vector<std::pair<int, int>>> where;
-    std::vector<ComPtr<IDWriteTextLayout>> heads;
+    std::vector<Layout> heads;
     std::vector<Span> headSpans;
-    ComPtr<IDWriteTextLayout> kicker, title, legend, prev, next, modeA, modeB;
+    Layout kicker, title, legend, prev, next, modeA, modeB;
     std::vector<SynNote> notes;
     std::vector<SynRowUI> rows;
     float x0 = 0, colW = 0, gap = 0, fontSize = 16;
@@ -234,14 +232,14 @@ struct SynState {
 class MapEngine;
 
 struct MapTile {
-    ComPtr<ID2D1Bitmap> bmp;
+    Bitmap bmp;
     Spring fade;
     uint64_t used = 0;
 };
 
 struct PlaceLabel {
-    ComPtr<IDWriteTextLayout> layout;
-    ComPtr<ID2D1Geometry> halo;
+    Layout layout;
+    Geometry halo;
     float w = 0, h = 0;
     int style = -1;
 };
@@ -257,13 +255,13 @@ struct Journey {
         std::string name;
     };
     std::vector<Stop> stops;
-    ComPtr<ID2D1PathGeometry> land, sea;
+    Geometry land, sea;
     std::vector<std::array<float, 4>> arrows;
     double minx = 0, miny = 0, maxx = 0, maxy = 0;
 };
 
 struct MapSprite {
-    ComPtr<ID2D1Bitmap> bmp;
+    Bitmap bmp;
     float w = 0, h = 0, pad = 0;
 };
 
@@ -291,7 +289,7 @@ struct MapState {
     std::vector<std::array<float, 2>> labelPos;
     std::vector<uint8_t> placedLast;
     std::vector<PlaceLabel> labels;
-    std::vector<ComPtr<ID2D1PathGeometry>> shapes, bounds;
+    std::vector<Geometry> shapes, bounds;
     std::vector<uint8_t> shapeBuilt;
     std::unordered_map<uint64_t, MapTile> tiles;
     std::vector<MapHit> hits;
@@ -311,7 +309,7 @@ struct Suggestion {
 struct Popover {
     Span span;
     std::wstring title;
-    ComPtr<IDWriteTextLayout> head, body;
+    Layout head, body;
     float x = 0, y = 0, w = 0, h = 0;
     Spring alpha;
     double since = 0;
@@ -324,7 +322,7 @@ struct Position {
 
 struct Onboard {
     struct Sprite {
-        ComPtr<ID2D1Bitmap> bmp;
+        Bitmap bmp;
         float px = 0, dip = 0;
     };
     bool open = false, first = false;
@@ -346,10 +344,24 @@ public:
     App();
     ~App();
     bool init(const std::wstring& base, std::string& error);
-    int run(HINSTANCE inst, int show);
-    int bench(HINSTANCE inst, const std::wstring& outPath, const std::vector<std::wstring>& commands);
+    void attach(Host* host);
+    Gfx& gfx() { return g_; }
+    std::string setting(const std::string& name) const { return user_.get(name, ""); }
+    void startInteractive();
+    void frame(float dt);
+    bool animating() const { return animating_; }
+    void invalidate();
+    void rescaled();
+    void pointerMove(float x, float y);
+    void pointerDown(float x, float y, bool dbl, bool shift, bool ctrl);
+    void pointerUp(float x, float y);
+    void pointerLeave();
+    void onWheel(float delta, bool ctrl);
+    void onKey(int vk, bool ctrl, bool shift, bool alt);
+    void onChar(wchar_t ch);
+    void saveState();
     bool shot(const std::wstring& path, int w, int h, float scale, const std::vector<std::wstring>& script, int settle = 150);
-    LRESULT wnd(HWND h, UINT m, WPARAM w, LPARAM l);
+    int bench(const std::wstring& outPath, const std::vector<std::wstring>& commands);
 
 private:
     friend struct TextEdit;
@@ -380,15 +392,13 @@ private:
     int paneBook_ = -1;
     int readerBook_ = -1;
     Gfx g_;
-    HWND hwnd_ = nullptr;
-    HICON icons_[2] = {};
+    Host* host_ = nullptr;
     std::wstring base_;
 
     Theme theme_;
     bool dark_ = false;
     Spring themeMix_;
     double time_ = 0;
-    LARGE_INTEGER freq_{}, last_{};
     bool animating_ = true;
 
     std::vector<int> columns_;
@@ -449,7 +459,7 @@ private:
     TextEdit noteEdit_;
     bool noteFocus_ = false;
     int noteVid_ = -1;
-    std::map<int, std::array<ComPtr<IDWriteTextLayout>, 4>> rowCache_;
+    std::map<int, std::array<Layout, 4>> rowCache_;
 
     bool paletteOpen_ = false;
     Spring paletteT_;
@@ -470,16 +480,11 @@ private:
     int primary() const { return columns_.empty() ? 0 : columns_[0]; }
     Lang langOf(int translation) const;
     void applyNumbering();
-    bool openWindow(HINSTANCE inst, int show);
 
     void computeGeo();
-    void frame(float dt);
     void draw();
-    void invalidate();
-    void saveState();
     void setTheme(bool dark, bool animate);
-    void syncTitleBar();
-    void syncIcons();
+    void syncChrome();
 
     ChapterBlock buildChapter(int chapter);
     void buildRow(Row& row, int ci, int slot);
@@ -563,14 +568,14 @@ private:
     MapSprite& markerSprite(int kind, int colorKey, bool dark);
     MapSprite& noteSprite(uint64_t key, const std::wstring& text, float size, int colorKey, bool dark);
     void drawSpriteMixed(const std::function<MapSprite&(bool)>& make, float x, float y, float alpha, bool snap = true);
-    ID2D1PathGeometry* placeShape(int place, bool boundary);
+    const Geometry& placeShape(int place, bool boundary);
     void buildJourneyPaths(Journey& j);
     int mapHit(float x, float y, int* alt = nullptr);
     void mapMouseDown(float x, float y, bool dbl);
     void mapMouseMove(float x, float y);
     void mapMouseUp(float x, float y);
     void mapWheel(float delta);
-    bool mapKey(WPARAM vk, bool ctrl, bool shift);
+    bool mapKey(int vk, bool ctrl, bool shift);
     void buildPlaceDoc();
     void buildJourneysDoc();
     void addPlacesBlock(int vid);
@@ -592,9 +597,9 @@ private:
     void closeOnboarding(bool apply);
     void drawOnboarding();
     bool stepOnboarding(float dt);
-    ID2D1Bitmap* emblemSprite(int choice, int layer, bool dark, float size, float& dip);
+    Bitmap emblemSprite(int choice, int layer, bool dark, float size, float& dip);
     void drawEmblem(int choice, int layer, float x, float y, float size, float opacity, float angle = 0, float scale = 1);
-    bool onboardingKey(WPARAM vk);
+    bool onboardingKey(int vk);
     void onboardingMouse(float x, float y, bool click, bool dbl);
 
     void drawPopover();
@@ -608,9 +613,6 @@ private:
 
     void onMouseMove(float x, float y);
     void onClick(float x, float y, bool dbl, bool shift, bool ctrl);
-    void onWheel(float delta, bool ctrl);
-    void onKey(WPARAM vk, bool ctrl, bool shift, bool alt);
-    void onChar(wchar_t ch);
     void script(const std::wstring& line);
 };
 

@@ -1,4 +1,5 @@
 #include "parallels.h"
+#include "platform.h"
 #include "library.h"
 #include <algorithm>
 #include <cmath>
@@ -9,13 +10,7 @@
 namespace skrif {
 
 static std::string slurpFile(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return {};
-    std::string s;
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    fclose(f);
+    std::string s = readFile(path);
     if (s.size() >= 3 && uint8_t(s[0]) == 0xEF && uint8_t(s[1]) == 0xBB && uint8_t(s[2]) == 0xBF) s.erase(0, 3);
     return s;
 }

@@ -3,8 +3,8 @@
 #include "../core/intros.h"
 #include "../core/library.h"
 #include "../core/parallels.h"
-#include <windows.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -76,12 +76,14 @@ static void showVerse(const Library& lib, const char* ref) {
     }
 }
 
-int wmain(int argc, wchar_t** argv) {
+static int run(const std::vector<std::wstring>& argv) {
+    int argc = int(argv.size());
     if (argc < 3) return 1;
     Library lib;
     std::string err;
     if (!lib.open(argv[1], err)) { printf("%s\n", err.c_str()); return 1; }
-    out = _wfopen(argv[2], L"wb");
+    out = openFile(argv[2], "wb");
+    if (!out) return 1;
     const Canon& c = lib.canon;
 
     for (const char* r : {"Gen 1:1", "Rom 9:22", "John 3:16", "Ps 119:1", "Dan 2:4", "1 Jn 5:7", "Matt 5:3", "Ruth 3:14"}) showVerse(lib, r);
@@ -272,8 +274,6 @@ int wmain(int argc, wchar_t** argv) {
             fprintf(out, " (%d)\n", n);
         }
         int kjv = lib.taggedTranslation();
-        LARGE_INTEGER f, t0, t1;
-        QueryPerformanceFrequency(&f);
         double worst = 0;
         std::string worstName;
         struct Low { double score; std::string text; };
@@ -286,10 +286,9 @@ int wmain(int argc, wchar_t** argv) {
                 if (spans.empty()) continue;
                 cols.push_back(buildColumn(lib, kjv, sectionSlots(c, spans), false, nullptr));
             }
-            QueryPerformanceCounter(&t0);
+            auto t0 = std::chrono::steady_clock::now();
             Synopsis syn = alignColumns(cols);
-            QueryPerformanceCounter(&t1);
-            double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(f.QuadPart);
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (ms > worst) { worst = ms; worstName = s.title; }
             for (size_t a = 0; a < cols.size(); ++a) {
                 double tot = 0, hit = 0;
@@ -323,12 +322,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!atlas.open(argv[5], mapErr)) fprintf(out, "\n== map: %s\n", mapErr.c_str());
         else {
             fprintf(out, "\n== map: %d places, %u levels\n", atlas.placeCount(), atlas.info().levels);
-            FILE* jf = _wfopen(argv[6], L"rb");
-            std::string text;
-            char buf[4096];
-            size_t n2;
-            while (jf && (n2 = fread(buf, 1, sizeof(buf), jf)) > 0) text.append(buf, n2);
-            if (jf) fclose(jf);
+            std::string text = readFile(argv[6]);
             int stops = 0, missing = 0;
             size_t p = 0;
             while (p < text.size()) {
@@ -358,3 +352,5 @@ int wmain(int argc, wchar_t** argv) {
     fclose(out);
     return 0;
 }
+
+SKRIF_MAIN(run)

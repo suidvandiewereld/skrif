@@ -1,4 +1,5 @@
 #pragma once
+#include "platform.h"
 #include "canon.h"
 #include <map>
 #include <string>
@@ -33,8 +34,7 @@ struct Index {
 
 class Library {
 public:
-    ~Library();
-    bool open(const wchar_t* path, std::string& error);
+    bool open(const std::wstring& path, std::string& error);
 
     Canon canon;
 
@@ -83,8 +83,7 @@ private:
     Arr<T> section(uint32_t id, uint32_t index) const;
     Index loadIndex(uint32_t index) const;
 
-    void* file_ = nullptr;
-    void* mapping_ = nullptr;
+    MappedFile file_;
     const uint8_t* base_ = nullptr;
     size_t size_ = 0;
     const PackHeader* header_ = nullptr;

@@ -1,4 +1,5 @@
 #pragma once
+#include "platform.h"
 #include "library.h"
 #include <string>
 #include <vector>
@@ -79,8 +80,7 @@ bool decodeTile(const uint8_t* data, size_t size, int16_t* px);
 
 class Atlas {
 public:
-    ~Atlas();
-    bool open(const wchar_t* path, std::string& error);
+    bool open(const std::wstring& path, std::string& error);
     bool ready() const { return info_ != nullptr; }
     const MapInfo& info() const { return *info_; }
     const Lcc& lcc() const { return lcc_; }
@@ -106,8 +106,7 @@ public:
 private:
     template <class T>
     Arr<T> section(uint32_t id, uint32_t index) const;
-    void* file_ = nullptr;
-    void* mapping_ = nullptr;
+    MappedFile file_;
     const uint8_t* base_ = nullptr;
     size_t size_ = 0;
     const MapInfo* info_ = nullptr;

@@ -1,8 +1,6 @@
 #include "../core/atlas.h"
 #include "json.h"
-#include <windows.h>
-#include <wincodec.h>
-#include <wrl/client.h>
+#include "image.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -13,11 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
-#pragma comment(lib, "windowscodecs.lib")
-#pragma comment(lib, "ole32.lib")
-
 using namespace skrif;
-using Microsoft::WRL::ComPtr;
 
 static const double kPi = 3.14159265358979323846;
 
@@ -32,17 +26,6 @@ static void addVec(uint32_t id, uint32_t index, const std::vector<T>& v) {
     Section s{id, index, {}};
     s.data.assign(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
     g_sections.push_back(std::move(s));
-}
-
-static std::string slurp(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return {};
-    std::string s;
-    char buf[1 << 16];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    fclose(f);
-    return s;
 }
 
 struct Pool {
@@ -62,7 +45,7 @@ struct Pool {
 
 class Terrain {
 public:
-    Terrain(IWICImagingFactory* wic, std::wstring dir) : wic_(wic), dir_(std::move(dir)) {}
+    explicit Terrain(std::wstring dir) : dir_(std::move(dir)) {}
     void clear() { cache_.clear(); }
     bool sample(int z, double lon, double lat, float& out) {
         double scale = 256.0 * double(1 << z);
@@ -89,20 +72,10 @@ private:
         auto it = cache_.find(key);
         if (it != cache_.end()) return &it->second;
         std::vector<int16_t>& px = cache_[key];
-        wchar_t path[512];
-        swprintf(path, 512, L"%s\\%d\\%d\\%d.png", dir_.c_str(), z, x, y);
-        ComPtr<IWICBitmapDecoder> dec;
-        ComPtr<IWICBitmapFrameDecode> frame;
-        ComPtr<IWICFormatConverter> conv;
-        if (FAILED(wic_->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec))) return &px;
-        if (FAILED(dec->GetFrame(0, &frame))) return &px;
-        wic_->CreateFormatConverter(&conv);
-        if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat24bppRGB, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return &px;
-        UINT w = 0, h = 0;
-        conv->GetSize(&w, &h);
-        if (w != 256 || h != 256) return &px;
-        std::vector<uint8_t> rgb(256 * 256 * 3);
-        if (FAILED(conv->CopyPixels(nullptr, 256 * 3, UINT(rgb.size()), rgb.data()))) return &px;
+        std::wstring path = dir_ + L"/" + std::to_wstring(z) + L"/" + std::to_wstring(x) + L"/" + std::to_wstring(y) + L".png";
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgb;
+        if (!decodePngRgb(path, w, h, rgb) || w != 256 || h != 256) return &px;
         px.resize(256 * 256);
         for (int i = 0; i < 256 * 256; ++i) {
             double e = double(rgb[i * 3]) * 256.0 + double(rgb[i * 3 + 1]) + double(rgb[i * 3 + 2]) / 256.0 - 32768.0;
@@ -110,7 +83,6 @@ private:
         }
         return &px;
     }
-    IWICImagingFactory* wic_;
     std::wstring dir_;
     std::unordered_map<uint64_t, std::vector<int16_t>> cache_;
 };
@@ -202,7 +174,8 @@ static void collectRings(const Json& geom, std::vector<std::vector<std::pair<dou
     else if (type == "MultiPolygon") { for (const Json& poly : coords->arr) for (const Json& l : poly.arr) line(l); area = true; }
 }
 
-int wmain(int argc, wchar_t** argv) {
+static int run(const std::vector<std::wstring>& argv) {
+    int argc = int(argv.size());
     if (argc < 4) {
         printf("usage: skrif-map <data dir> <skrif.pack> <out skrif.map>\n");
         return 1;
@@ -213,10 +186,7 @@ int wmain(int argc, wchar_t** argv) {
     std::string err;
     if (!lib.open(argv[2], err)) { printf("%s\n", err.c_str()); return 1; }
     const Canon& canon = lib.canon;
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ComPtr<IWICImagingFactory> wic;
-    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
-    Terrain terrain(wic.Get(), data + L"\\geo\\terrain");
+    Terrain terrain(data + L"/geo/terrain");
     Lcc lcc;
 
     const LevelSpec specs[] = {
@@ -387,14 +357,14 @@ int wmain(int argc, wchar_t** argv) {
     }
     printf("terrain: %zu tiles, %.1f MB\n", tileCount, tileBytes / 1048576.0);
 
-    std::wstring ob = data + L"\\geo\\openbible";
+    std::wstring ob = data + L"/geo/openbible";
     struct GeoSuggest {
         std::vector<std::pair<double, double>> label, bound;
         std::string file;
     };
     std::unordered_map<std::string, GeoSuggest> suggest;
     {
-        std::string text = slurp(ob + L"\\data\\geometry.jsonl");
+        std::string text = readFile(ob + L"/data/geometry.jsonl");
         size_t p = 0;
         while (p < text.size()) {
             size_t e = text.find('\n', p);
@@ -436,7 +406,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         parts.push_back(pr);
     };
-    std::string text = slurp(ob + L"\\data\\ancient.jsonl");
+    std::string text = readFile(ob + L"/data/ancient.jsonl");
     size_t p = 0;
     int skippedArea = 0, withGeom = 0;
     while (p < text.size()) {
@@ -553,7 +523,7 @@ int wmain(int argc, wchar_t** argv) {
                         }
                         std::string gfile = d.text("geojson_file");
                         if ((pt == PlaceType::River || pt == PlaceType::Water) && !gfile.empty()) {
-                            std::string gj = slurp(ob + L"\\geometry\\" + std::wstring(gfile.begin(), gfile.end()));
+                            std::string gj = readFile(ob + L"/geometry/" + std::wstring(gfile.begin(), gfile.end()));
                             JsonParser gp(gj);
                             Json g = gp.parse();
                             if (const Json* feats = g.get("features"))
@@ -588,7 +558,7 @@ int wmain(int argc, wchar_t** argv) {
                                 addPart(sg->second.bound);
                                 pr.flags |= pflag::Boundary;
                             } else if (!sg->second.file.empty()) {
-                                std::string gj = slurp(ob + L"\\geometry\\" + std::wstring(sg->second.file.begin(), sg->second.file.end()));
+                                std::string gj = readFile(ob + L"/geometry/" + std::wstring(sg->second.file.begin(), sg->second.file.end()));
                                 JsonParser gp(gj);
                                 Json g = gp.parse();
                                 std::vector<std::vector<std::pair<double, double>>> rings;
@@ -641,7 +611,7 @@ int wmain(int argc, wchar_t** argv) {
         Section s{msec::Strings, 0, pool.data};
         g_sections.push_back(std::move(s));
     }
-    FILE* f = _wfopen(argv[3], L"wb");
+    FILE* f = openFile(argv[3], "wb");
     if (!f) { printf("cannot write output\n"); return 1; }
     PackHeader h{};
     h.magic = kMapMagic;
@@ -669,3 +639,5 @@ int wmain(int argc, wchar_t** argv) {
     printf("wrote map, %.1f MB\n", double(at) / 1048576.0);
     return 0;
 }
+
+SKRIF_MAIN(run)

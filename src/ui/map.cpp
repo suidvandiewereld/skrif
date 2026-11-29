@@ -192,53 +192,7 @@ struct WaterChunk {
     bool area = false;
     int rank = 0;
     double minx = 0, miny = 0, maxx = 0, maxy = 0;
-    std::vector<float> pts;
-    std::vector<uint32_t> rings;
-};
-
-struct Painter {
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1RenderTarget> rt;
-    ComPtr<ID2D1SolidColorBrush> brush;
-    ComPtr<ID2D1StrokeStyle> round;
-    std::vector<ComPtr<ID2D1PathGeometry>> geoms;
-    bool ok = false;
-
-    bool init(size_t chunks) {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()))) return false;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
-        if (FAILED(wic->CreateBitmap(kTile, kTile, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap))) return false;
-        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-        if (FAILED(factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &rt))) return false;
-        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &brush);
-        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-        factory->CreateStrokeStyle(sp, nullptr, 0, &round);
-        geoms.resize(chunks);
-        ok = brush && round;
-        return ok;
-    }
-
-    ID2D1PathGeometry* geometry(size_t i, const WaterChunk& c) {
-        if (geoms[i]) return geoms[i].Get();
-        ComPtr<ID2D1PathGeometry> g;
-        factory->CreatePathGeometry(&g);
-        ComPtr<ID2D1GeometrySink> sink;
-        g->Open(&sink);
-        sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
-        for (size_t r = 0; r + 1 < c.rings.size(); ++r) {
-            uint32_t a = c.rings[r], b = c.rings[r + 1];
-            if (b - a < 2) continue;
-            sink->BeginFigure(D2D1::Point2F(c.pts[a * 2], c.pts[a * 2 + 1]), c.area ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
-            for (uint32_t k = a + 1; k < b; ++k) sink->AddLine(D2D1::Point2F(c.pts[k * 2], c.pts[k * 2 + 1]));
-            sink->EndFigure(c.area ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
-        }
-        sink->Close();
-        geoms[i] = g;
-        return g.Get();
-    }
+    PathData path;
 };
 
 class MapEngine {
@@ -271,21 +225,19 @@ public:
         done_.clear();
     }
     void renderHere(const TileJob& job, std::vector<uint32_t>& out) {
-        if (!local_.ok) local_.init(water_.size());
-        render(job, out, local_.ok ? &local_ : nullptr);
+        if (!local_) local_ = TileRaster::make(kTile, water_.size());
+        render(job, out, local_.get());
     }
 
     const Atlas& atlas;
     DemCache dem;
 
 private:
-    void render(const TileJob& job, std::vector<uint32_t>& out, Painter* painter);
-    void paintWater(const TileJob& job, std::vector<uint32_t>& out, Painter& p);
+    void render(const TileJob& job, std::vector<uint32_t>& out, TileRaster* painter);
+    void paintWater(const TileJob& job, std::vector<uint32_t>& out, TileRaster& p);
     void work() {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        Painter painter;
-        painter.init(water_.size());
+        TileRaster::enterThread();
+        std::unique_ptr<TileRaster> painter = TileRaster::make(kTile, water_.size());
         for (;;) {
             TileJob job;
             {
@@ -298,17 +250,17 @@ private:
             }
             TileDone d;
             d.key = job.key;
-            render(job, d.px, painter.ok ? &painter : nullptr);
+            render(job, d.px, painter.get());
             std::lock_guard<std::mutex> lock(m_);
             running_.erase(job.key);
             done_.push_back(std::move(d));
         }
-        painter = Painter();
-        CoUninitialize();
+        painter.reset();
+        TileRaster::leaveThread();
     }
     std::vector<WaterChunk> water_;
     Lut light_, dark_;
-    Painter local_;
+    std::unique_ptr<TileRaster> local_;
     std::vector<std::thread> threads_;
     std::mutex m_;
     std::condition_variable cv_;
@@ -363,7 +315,7 @@ struct Patch {
 
 }
 
-void MapEngine::render(const TileJob& job, std::vector<uint32_t>& out, Painter* painter) {
+void MapEngine::render(const TileJob& job, std::vector<uint32_t>& out, TileRaster* painter) {
     const MapInfo& mi = atlas.info();
     int L = job.level;
     int maxDem = int(mi.levels) - 1;
@@ -499,7 +451,7 @@ void MapEngine::render(const TileJob& job, std::vector<uint32_t>& out, Painter* 
     if (painter) paintWater(job, out, *painter);
 }
 
-void MapEngine::paintWater(const TileJob& job, std::vector<uint32_t>& out, Painter& p) {
+void MapEngine::paintWater(const TileJob& job, std::vector<uint32_t>& out, TileRaster& p) {
     const MapInfo& mi = atlas.info();
     int L = job.level;
     double r = mi.res0 / double(1 << L);
@@ -516,45 +468,22 @@ void MapEngine::paintWater(const TileJob& job, std::vector<uint32_t>& out, Paint
         hits.push_back(i);
     }
     if (hits.empty()) return;
-    {
-        WICRect rc{0, 0, kTile, kTile};
-        ComPtr<IWICBitmapLock> lock;
-        if (FAILED(p.bitmap->Lock(&rc, WICBitmapLockWrite, &lock))) return;
-        UINT stride = 0, size = 0;
-        BYTE* data = nullptr;
-        lock->GetStride(&stride);
-        lock->GetDataPointer(&size, &data);
-        for (int j = 0; j < kTile; ++j) memcpy(data + size_t(j) * stride, out.data() + size_t(j) * kTile, kTile * 4);
-    }
     bool dark = job.dark;
-    D2D1_COLOR_F line = dark ? D2D1::ColorF(96 / 255.0f, 128 / 255.0f, 140 / 255.0f, 0.85f) : D2D1::ColorF(88 / 255.0f, 122 / 255.0f, 136 / 255.0f, 0.85f);
-    D2D1_COLOR_F lake = dark ? D2D1::ColorF(22 / 255.0f, 27 / 255.0f, 30 / 255.0f, 1.0f) : D2D1::ColorF(207 / 255.0f, 217 / 255.0f, 217 / 255.0f, 1.0f);
+    Color line = dark ? rgb(96, 128, 140, 0.85f) : rgb(88, 122, 136, 0.85f);
+    Color lake = dark ? rgb(22, 27, 30) : rgb(207, 217, 217);
     float k = float(1000.0 / r);
-    p.rt->BeginDraw();
-    p.rt->SetTransform(D2D1::Matrix3x2F(k, 0, 0, -k, float(-x0 / r), float(y1 / r)));
+    if (!p.begin(out.data(), Affine{k, 0, 0, -k, float(-x0 / r), float(y1 / r)})) return;
     for (size_t i : hits) {
         const WaterChunk& c = water_[i];
-        ID2D1PathGeometry* g = p.geometry(i, c);
         if (c.area) {
-            p.brush->SetColor(lake);
-            p.rt->FillGeometry(g, p.brush.Get());
-            p.brush->SetColor(D2D1::ColorF(line.r, line.g, line.b, 0.7f));
-            p.rt->DrawGeometry(g, p.brush.Get(), 0.9f / k, p.round.Get());
+            p.fill(i, c.path, lake);
+            p.stroke(i, c.path, Color{line.r, line.g, line.b, 0.7f}, 0.9f / k);
         } else {
             float w = c.rank >= 2 ? (L <= 1 ? 1.1f : L <= 3 ? 1.6f : 2.0f) : c.rank == 1 ? (L <= 3 ? 1.2f : 1.5f) : (L <= 3 ? 0.9f : 1.25f);
-            p.brush->SetColor(line);
-            p.rt->DrawGeometry(g, p.brush.Get(), w / k, p.round.Get());
+            p.stroke(i, c.path, line, w / k);
         }
     }
-    if (FAILED(p.rt->EndDraw())) return;
-    WICRect rc{0, 0, kTile, kTile};
-    ComPtr<IWICBitmapLock> lock;
-    if (FAILED(p.bitmap->Lock(&rc, WICBitmapLockRead, &lock))) return;
-    UINT stride = 0, size = 0;
-    BYTE* data = nullptr;
-    lock->GetStride(&stride);
-    lock->GetDataPointer(&size, &data);
-    for (int j = 0; j < kTile; ++j) memcpy(out.data() + size_t(j) * kTile, data + size_t(j) * stride, kTile * 4);
+    p.end(out.data());
 }
 
 App::App() = default;
@@ -583,13 +512,8 @@ std::wstring App::placeName(int place) const {
 
 void App::loadJourneys(const std::wstring& path) {
     journeys_.clear();
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return;
-    std::string text;
-    char buf[8192];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-    fclose(f);
+    std::string text = readFile(path);
+    if (text.empty()) return;
     ShiftGuard guard(lib_.canon);
     std::vector<std::pair<double, double>> via;
     size_t p = 0;
@@ -715,37 +639,36 @@ void App::openMap() {
             const PlaceRec& p = atlas_.place(i);
             if (!(p.flags & (pflag::Line | pflag::Area))) continue;
             int rank = p.kjvCount >= 30 ? 2 : p.kjvCount >= 6 ? 1 : 0;
-            auto open = [&](WaterChunk& c) { c.minx = c.miny = 1e18; c.maxx = c.maxy = -1e18; c.rank = rank; c.area = (p.flags & pflag::Area) != 0; c.rings.push_back(0); };
-            auto add = [&](WaterChunk& c, const float* pt) {
-                c.pts.push_back(pt[0] / 1000.0f);
-                c.pts.push_back(pt[1] / 1000.0f);
+            auto open = [&](WaterChunk& c) { c.minx = c.miny = 1e18; c.maxx = c.maxy = -1e18; c.rank = rank; c.area = (p.flags & pflag::Area) != 0; };
+            auto grow = [&](WaterChunk& c, const float* pt) {
                 c.minx = std::min(c.minx, double(pt[0])); c.maxx = std::max(c.maxx, double(pt[0]));
                 c.miny = std::min(c.miny, double(pt[1])); c.maxy = std::max(c.maxy, double(pt[1]));
+            };
+            auto ring = [&](WaterChunk& c, const float* pts, uint32_t from, uint32_t to) {
+                for (uint32_t k = from; k < to; ++k) grow(c, pts + k * 2);
+                if (to - from < 2) return;
+                c.path.begin(pts[from * 2] / 1000.0f, pts[from * 2 + 1] / 1000.0f, c.area);
+                for (uint32_t k = from + 1; k < to; ++k) c.path.line(pts[k * 2] / 1000.0f, pts[k * 2 + 1] / 1000.0f);
+                c.path.end(c.area);
             };
             if (p.flags & pflag::Area) {
                 WaterChunk c;
                 open(c);
-                for (const PartRec& pr : atlas_.parts(i)) {
-                    const float* pts = atlas_.points(pr);
-                    for (uint32_t k = 0; k < pr.count; ++k) add(c, pts + k * 2);
-                    c.rings.push_back(uint32_t(c.pts.size() / 2));
-                }
+                for (const PartRec& pr : atlas_.parts(i)) ring(c, atlas_.points(pr), 0, pr.count);
                 water.push_back(std::move(c));
                 continue;
             }
             for (const PartRec& pr : atlas_.parts(i)) {
                 const float* pts = atlas_.points(pr);
                 for (uint32_t a = 0; a + 1 < pr.count; a += 96) {
-                    uint32_t b = std::min(pr.count, a + 97);
                     WaterChunk c;
                     open(c);
-                    for (uint32_t k = a; k < b; ++k) add(c, pts + k * 2);
-                    c.rings.push_back(uint32_t(c.pts.size() / 2));
+                    ring(c, pts, a, std::min(pr.count, a + 97));
                     water.push_back(std::move(c));
                 }
             }
         }
-        engine_ = std::make_unique<MapEngine>(atlas_, std::move(water), hwnd_ != nullptr);
+        engine_ = std::make_unique<MapEngine>(atlas_, std::move(water), host_ != nullptr);
     }
     if (map_.labelAlpha.size() != size_t(atlas_.placeCount())) {
         int n = atlas_.placeCount();
@@ -863,30 +786,26 @@ void App::buildPlaceOcc(int place) {
     }
 }
 
-ID2D1PathGeometry* App::placeShape(int place, bool boundary) {
+const Geometry& App::placeShape(int place, bool boundary) {
     if (!(map_.shapeBuilt[place] & 1)) {
         map_.shapeBuilt[place] |= 1;
         const PlaceRec& p = atlas_.place(place);
-        auto build = [&](Arr<PartRec> parts, bool closed) -> ComPtr<ID2D1PathGeometry> {
+        auto build = [&](Arr<PartRec> parts, bool closed) -> Geometry {
             if (parts.empty()) return nullptr;
-            ComPtr<ID2D1PathGeometry> g = g_.path();
-            ComPtr<ID2D1GeometrySink> sink;
-            g->Open(&sink);
-            sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+            PathData path;
             for (const PartRec& pr : parts) {
                 if (pr.count < 2) continue;
                 const float* pts = atlas_.points(pr);
-                sink->BeginFigure(D2D1::Point2F(pts[0] / 1000.0f, pts[1] / 1000.0f), closed ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
-                for (uint32_t k = 1; k < pr.count; ++k) sink->AddLine(D2D1::Point2F(pts[k * 2] / 1000.0f, pts[k * 2 + 1] / 1000.0f));
-                sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+                path.begin(pts[0] / 1000.0f, pts[1] / 1000.0f, closed);
+                for (uint32_t k = 1; k < pr.count; ++k) path.line(pts[k * 2] / 1000.0f, pts[k * 2 + 1] / 1000.0f);
+                path.end(closed);
             }
-            sink->Close();
-            return g;
+            return g_.geometry(path);
         };
         map_.shapes[place] = build(atlas_.parts(place), (p.flags & pflag::Area) != 0);
         map_.bounds[place] = build(atlas_.bounds(place), true);
     }
-    return boundary ? map_.bounds[place].Get() : map_.shapes[place].Get();
+    return boundary ? map_.bounds[place] : map_.shapes[place];
 }
 
 void App::buildJourneyPaths(Journey& j) {
@@ -915,19 +834,15 @@ void App::buildJourneyPaths(Journey& j) {
         legStart.push_back(int(pts.size()) - 1);
         legSea.push_back(st.sea);
     }
-    j.land = g_.path();
-    j.sea = g_.path();
-    ComPtr<ID2D1GeometrySink> ls, ss;
-    j.land->Open(&ls);
-    j.sea->Open(&ss);
+    PathData land, sea;
     j.arrows.clear();
     auto norm = [](Pt v) { double l = std::hypot(v.x, v.y); return l > 0 ? Pt{v.x / l, v.y / l} : Pt{0, 0}; };
     for (size_t k = 1; k < legStart.size(); ++k) {
         int a = legStart[k - 1], b = legStart[k];
         if (b <= a) continue;
-        ID2D1GeometrySink* sink = legSea[k] ? ss.Get() : ls.Get();
+        PathData& sink = legSea[k] ? sea : land;
         auto P = [&](int i) { return pts[std::clamp(i, a, b)]; };
-        sink->BeginFigure(D2D1::Point2F(float(P(a).x), float(P(a).y)), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.begin(float(P(a).x), float(P(a).y), false);
         int mid = a + (b - a) / 2;
         for (int i = a; i < b; ++i) {
             Pt p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
@@ -944,7 +859,7 @@ void App::buildJourneyPaths(Journey& j) {
                 c1 = {p1.x + d1.x * len / 3.0, p1.y + d1.y * len / 3.0};
                 c2 = {p2.x - d2.x * len / 3.0, p2.y - d2.y * len / 3.0};
             }
-            sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(float(c1.x), float(c1.y)), D2D1::Point2F(float(c2.x), float(c2.y)), D2D1::Point2F(float(p2.x), float(p2.y))));
+            sink.cubic(Point{float(c1.x), float(c1.y)}, Point{float(c2.x), float(c2.y)}, Point{float(p2.x), float(p2.y)});
             if (i == mid) {
                 double t = 0.5, u = 1 - t;
                 double x = u * u * u * p1.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p2.x;
@@ -955,10 +870,10 @@ void App::buildJourneyPaths(Journey& j) {
                 if (len > 0) j.arrows.push_back({float(x), float(y), float(dx / len), float(dy / len)});
             }
         }
-        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.end(false);
     }
-    ls->Close();
-    ss->Close();
+    j.land = g_.geometry(land);
+    j.sea = g_.geometry(sea);
 }
 
 void App::mapStep(float dt, bool& moving) {
@@ -1081,7 +996,7 @@ void App::drawMapTiles(float alpha) {
                     int sub = 1 << up;
                     float sw = float(kTile) / sub;
                     Rect src{float(tx & (sub - 1)) * sw, float(ty & (sub - 1)) * sw, sw, sw};
-                    g_.drawBitmap(pit->second.bmp.Get(), dst, opacity * alpha, &src);
+                    g_.drawBitmap(pit->second.bmp, dst, opacity * alpha, &src);
                     covered = true;
                 }
                 if (!covered && L + 1 <= 8) {
@@ -1090,11 +1005,11 @@ void App::drawMapTiles(float alpha) {
                         if (cit == map_.tiles.end() || !cit->second.bmp) continue;
                         cit->second.used = map_.frameNo;
                         Rect half{dst.x + (q & 1) * dst.w * 0.5f, dst.y + (q >> 1) * dst.h * 0.5f, dst.w * 0.5f, dst.h * 0.5f};
-                        g_.drawBitmap(cit->second.bmp.Get(), half, opacity * alpha, nullptr);
+                        g_.drawBitmap(cit->second.bmp, half, opacity * alpha, nullptr);
                     }
                 }
             }
-            if (fade > 0.001f) g_.drawBitmap(it->second.bmp.Get(), dst, opacity * alpha * fade, nullptr);
+            if (fade > 0.001f) g_.drawBitmap(it->second.bmp, dst, opacity * alpha * fade, nullptr);
         }
     };
     if (needLight) drawVariant(false, 1.0f);
@@ -1119,14 +1034,14 @@ PlaceLabel& App::placeLabel(int place, int style) {
     ts.nowrap = true;
     switch (style) {
         case 1: ts.size = 14.5f; break;
-        case 2: ts.size = 11.0f; ts.tracking = 2.4f; CharUpperBuffW(text.data(), DWORD(text.size())); break;
+        case 2: ts.size = 11.0f; ts.tracking = 2.4f; text = upper(text); break;
         case 3: ts.size = 12.0f; ts.tracking = 1.2f; break;
         case 5: ts.size = 15.0f; break;
         default: ts.size = 12.5f; break;
     }
     l.layout = g_.layout(text, ts, 800);
-    l.halo.Reset();
-    l.w = g_.layoutWidth(l.layout.Get());
+    l.halo.reset();
+    l.w = g_.layoutWidth(l.layout);
     l.h = ts.size * ts.leading;
     l.style = style;
     return l;
@@ -1134,14 +1049,12 @@ PlaceLabel& App::placeLabel(int place, int style) {
 
 static Color waterInk(bool dark) { return dark ? rgb(120, 152, 164) : rgb(64, 98, 112); }
 
-static D2D1_COLOR_F d2c(const Color& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
-
 MapSprite& App::labelSprite(int place, int style, int colorKey, bool dark) {
     uint64_t key = (uint64_t(1) << 60) | (uint64_t(place) << 12) | (uint64_t(style) << 4) | (uint64_t(colorKey) << 1) | uint64_t(dark);
     auto it = map_.sprites.find(key);
     if (it != map_.sprites.end()) return it->second;
     PlaceLabel& lb = placeLabel(place, style);
-    if (!lb.halo) lb.halo = g_.outline(lb.layout.Get());
+    if (!lb.halo) lb.halo = g_.outline(lb.layout);
     Theme th = dark ? darkTheme() : lightTheme();
     Color ink = style == 2 ? th.faint : style == 3 ? waterInk(dark) : style == 0 ? th.soft : th.ink;
     if (colorKey == 1) ink = th.rubric;
@@ -1150,16 +1063,12 @@ MapSprite& App::labelSprite(int place, int style, int colorKey, bool dark) {
     Color halo = th.paper.with(style == 2 ? 0.55f : 0.82f);
     MapSprite sp;
     sp.pad = haloW * 0.5f + 1.5f;
-    ID2D1Geometry* outline = lb.halo.Get();
-    IDWriteTextLayout* layout = lb.layout.Get();
     float pad = sp.pad;
-    sp.bmp = g_.sprite(lb.w + pad * 2, lb.h + pad * 2, [&](ID2D1RenderTarget* rt) {
-        ComPtr<ID2D1SolidColorBrush> b;
-        rt->CreateSolidColorBrush(d2c(halo), &b);
-        rt->SetTransform(D2D1::Matrix3x2F::Translation(pad, pad));
-        if (outline) rt->DrawGeometry(outline, b.Get(), haloW, g_.strokeStyle(false));
-        b->SetColor(d2c(ink));
-        rt->DrawTextLayout(D2D1::Point2F(0, 0), layout, b.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    sp.bmp = g_.sprite(lb.w + pad * 2, lb.h + pad * 2, [&] {
+        g_.translate(pad, pad);
+        g_.strokeGeometry(lb.halo, halo, haloW);
+        g_.text(lb.layout, 0, 0, ink);
+        g_.resetTransform();
     }, sp.w, sp.h);
     return map_.sprites.emplace(key, std::move(sp)).first->second;
 }
@@ -1176,15 +1085,11 @@ MapSprite& App::markerSprite(int kind, int colorKey, bool dark) {
     float half = haloR + 1.5f;
     MapSprite sp;
     sp.pad = half;
-    sp.bmp = g_.sprite(half * 2, half * 2, [&](ID2D1RenderTarget* rt) {
-        ComPtr<ID2D1SolidColorBrush> b;
-        rt->CreateSolidColorBrush(d2c(th.paper.with(kind == 4 ? 0.8f : hollow ? 0.8f : 0.85f)), &b);
-        D2D1_POINT_2F c = D2D1::Point2F(half, half);
-        rt->FillEllipse(D2D1::Ellipse(c, haloR, haloR), b.Get());
-        b->SetColor(d2c(ink));
-        if (kind == 4) rt->DrawEllipse(D2D1::Ellipse(c, 3.0f, 3.0f), b.Get(), 1.2f);
-        else if (hollow) rt->DrawEllipse(D2D1::Ellipse(c, mr - 0.2f, mr - 0.2f), b.Get(), 1.3f);
-        else rt->FillEllipse(D2D1::Ellipse(c, mr, mr), b.Get());
+    sp.bmp = g_.sprite(half * 2, half * 2, [&] {
+        g_.disc(half, half, haloR, th.paper.with(kind == 4 ? 0.8f : hollow ? 0.8f : 0.85f));
+        if (kind == 4) g_.ring(half, half, 3.0f, ink, 1.2f);
+        else if (hollow) g_.ring(half, half, mr - 0.2f, ink, 1.3f);
+        else g_.disc(half, half, mr, ink);
     }, sp.w, sp.h);
     return map_.sprites.emplace(key, std::move(sp)).first->second;
 }
@@ -1199,18 +1104,16 @@ MapSprite& App::noteSprite(uint64_t key, const std::wstring& text, float size, i
     ts.size = size;
     ts.nowrap = true;
     auto layout = g_.layout(text, ts, 800);
-    auto outline = g_.outline(layout.Get());
-    float w = g_.layoutWidth(layout.Get()), h = size * ts.leading;
+    auto outline = g_.outline(layout);
+    float w = g_.layoutWidth(layout), h = size * ts.leading;
     MapSprite sp;
     sp.pad = 3.0f;
     float pad = sp.pad;
-    sp.bmp = g_.sprite(w + pad * 2, h + pad * 2, [&](ID2D1RenderTarget* rt) {
-        ComPtr<ID2D1SolidColorBrush> b;
-        rt->CreateSolidColorBrush(d2c(th.paper.with(0.8f)), &b);
-        rt->SetTransform(D2D1::Matrix3x2F::Translation(pad, pad));
-        if (outline) rt->DrawGeometry(outline.Get(), b.Get(), 3.0f, g_.strokeStyle(false));
-        b->SetColor(d2c(ink));
-        rt->DrawTextLayout(D2D1::Point2F(0, 0), layout.Get(), b.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    sp.bmp = g_.sprite(w + pad * 2, h + pad * 2, [&] {
+        g_.translate(pad, pad);
+        g_.strokeGeometry(outline, th.paper.with(0.8f), 3.0f);
+        g_.text(layout, 0, 0, ink);
+        g_.resetTransform();
     }, sp.w, sp.h);
     return map_.sprites.emplace(key, std::move(sp)).first->second;
 }
@@ -1219,11 +1122,11 @@ void App::drawSpriteMixed(const std::function<MapSprite&(bool)>& make, float x, 
     float mix = std::clamp(themeMix_.v, 0.0f, 1.0f);
     if (mix < 0.999f) {
         MapSprite& sp = make(false);
-        g_.drawSprite(sp.bmp.Get(), x - sp.pad, y - sp.pad, sp.w, sp.h, alpha * (mix > 0.001f ? 1.0f - mix : 1.0f), snap);
+        g_.drawSprite(sp.bmp, x - sp.pad, y - sp.pad, sp.w, sp.h, alpha * (mix > 0.001f ? 1.0f - mix : 1.0f), snap);
     }
     if (mix > 0.001f) {
         MapSprite& sp = make(true);
-        g_.drawSprite(sp.bmp.Get(), x - sp.pad, y - sp.pad, sp.w, sp.h, alpha * (mix < 0.999f ? mix : 1.0f), snap);
+        g_.drawSprite(sp.bmp, x - sp.pad, y - sp.pad, sp.w, sp.h, alpha * (mix < 0.999f ? mix : 1.0f), snap);
     }
 }
 
@@ -1232,30 +1135,23 @@ void App::drawMapVectors(float alpha) {
     float s = mapScale();
     float vcx = area.x + area.w * 0.5f, vcy = area.y + area.h * 0.5f;
     float k = 1000.0f / s;
-    D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F(k, 0, 0, -k, float(vcx - map_.cx / s), float(vcy + map_.cy / s));
-    auto transformed = [&](ID2D1Geometry* g) {
-        ComPtr<ID2D1TransformedGeometry> t;
-        g_.factory()->CreateTransformedGeometry(g, m, &t);
-        return t;
-    };
+    Affine m{k, 0, 0, -k, float(vcx - map_.cx / s), float(vcy + map_.cy / s)};
     if (map_.sel >= 0) {
-        if (ID2D1PathGeometry* b = placeShape(map_.sel, true)) {
-            auto t = transformed(b);
-            g_.fillGeometry(t.Get(), withAlpha(theme_.rubric, 0.07f * alpha));
-            g_.strokeGeometry(t.Get(), withAlpha(theme_.rubric, 0.65f * alpha), 1.2f, g_.strokeStyle(true));
+        if (const Geometry& b = placeShape(map_.sel, true)) {
+            Geometry t = g_.transformed(b, m);
+            g_.fillGeometry(t, withAlpha(theme_.rubric, 0.07f * alpha));
+            g_.strokeGeometry(t, withAlpha(theme_.rubric, 0.65f * alpha), 1.2f, true);
         }
     }
     if (map_.journey >= 0) {
         Journey& j = journeys_[map_.journey];
         if (!j.land && !j.sea) buildJourneyPaths(j);
         Color halo = withAlpha(theme_.paper, 0.75f * alpha);
-        for (ID2D1PathGeometry* g : {j.land.Get(), j.sea.Get()}) {
-            if (!g) continue;
-            auto t = transformed(g);
-            g_.strokeGeometry(t.Get(), halo, 5.0f);
-        }
-        if (j.land) g_.strokeGeometry(transformed(j.land.Get()).Get(), withAlpha(theme_.rubric, alpha), 2.0f);
-        if (j.sea) g_.strokeGeometry(transformed(j.sea.Get()).Get(), withAlpha(theme_.rubric, alpha), 2.6f, g_.strokeStyle(true));
+        Geometry land = j.land ? g_.transformed(j.land, m) : nullptr, sea = j.sea ? g_.transformed(j.sea, m) : nullptr;
+        g_.strokeGeometry(land, halo, 5.0f);
+        g_.strokeGeometry(sea, halo, 5.0f);
+        g_.strokeGeometry(land, withAlpha(theme_.rubric, alpha), 2.0f);
+        g_.strokeGeometry(sea, withAlpha(theme_.rubric, alpha), 2.6f, true);
         for (const auto& a : j.arrows) {
             float x = a[0] * k + float(vcx - map_.cx / s), y = -a[1] * k + float(vcy + map_.cy / s);
             float dx = a[2], dy = -a[3];
@@ -1425,7 +1321,7 @@ void App::drawMapLabels(float alpha) {
         auto make = [&](bool dk) -> MapSprite& { return labelSprite(c.id, c.style, colorKey, dk); };
         if (ang != 0) {
             float cx = lp[0] + lb.w * 0.5f, cy = lp[1] + lb.h * 0.5f;
-            g_.pushTransform(D2D1::Matrix3x2F::Rotation(ang * 57.29578f, D2D1::Point2F(cx, cy)));
+            g_.pushTransform(Affine::rotate(ang * 57.29578f, Point{cx, cy}));
             drawSpriteMixed(make, lp[0], lp[1], a * dim, false);
             g_.resetTransform();
         } else drawSpriteMixed(make, lp[0], lp[1], a * dim, true);
@@ -1503,7 +1399,7 @@ void App::mapMouseDown(float x, float y, bool dbl) {
         map_.logS.vel = 0;
     }
     map_.anchor = false;
-    if (hwnd_) SetCapture(hwnd_);
+    if (host_) host_->capture(true);
 }
 
 void App::mapMouseMove(float x, float y) {
@@ -1530,7 +1426,7 @@ void App::mapMouseMove(float x, float y) {
 void App::mapMouseUp(float x, float y) {
     if (!map_.drag) return;
     map_.drag = false;
-    if (hwnd_) ReleaseCapture();
+    if (host_) host_->capture(false);
     if (!map_.moved) {
         map_.vx = map_.vy = 0;
         int alt = -1;
@@ -1558,7 +1454,7 @@ void App::mapWheel(float delta) {
     invalidate();
 }
 
-bool App::mapKey(WPARAM vk, bool ctrl, bool shift) {
+bool App::mapKey(int vk, bool ctrl, bool shift) {
     (void)shift;
     float s = mapScale();
     float step = geo_.reader.w * 0.18f * s;
@@ -1573,14 +1469,14 @@ bool App::mapKey(WPARAM vk, bool ctrl, bool shift) {
     };
     if (ctrl) return false;
     switch (vk) {
-        case VK_LEFT: pan(-step, 0); return true;
-        case VK_RIGHT: pan(step, 0); return true;
-        case VK_UP: pan(0, step); return true;
-        case VK_DOWN: pan(0, -step); return true;
-        case VK_OEM_PLUS: case VK_ADD: case VK_PRIOR: map_.anchor = false; map_.logS.target -= 0.8f; invalidate(); return true;
-        case VK_OEM_MINUS: case VK_SUBTRACT: case VK_NEXT: map_.anchor = false; map_.logS.target += 0.8f; invalidate(); return true;
-        case VK_HOME: map_.journey = -1; mapChapter(map_.chapter, true); return true;
-        case VK_ESCAPE:
+        case key::Left: pan(-step, 0); return true;
+        case key::Right: pan(step, 0); return true;
+        case key::Up: pan(0, step); return true;
+        case key::Down: pan(0, -step); return true;
+        case key::Plus: case key::Add: case key::PageUp: map_.anchor = false; map_.logS.target -= 0.8f; invalidate(); return true;
+        case key::Minus: case key::Subtract: case key::PageDown: map_.anchor = false; map_.logS.target += 0.8f; invalidate(); return true;
+        case key::Home: map_.journey = -1; mapChapter(map_.chapter, true); return true;
+        case key::Escape:
             if (map_.sel >= 0) selectPlace(-1, false);
             else if (map_.journey >= 0) { map_.journey = -1; docDirty_ = true; invalidate(); }
             else if (paneOpen_) closePane();
