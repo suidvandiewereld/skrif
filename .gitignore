@@ -1,0 +1,8 @@
+/build/*
+!/build/*.ps1
+/skrif.exe
+/skrif.old.exe
+/skrif.pack
+/skrif.map
+/user/
+__pycache__/
