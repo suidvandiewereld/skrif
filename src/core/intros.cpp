@@ -1,18 +1,12 @@
 #include "intros.h"
-#include <windows.h>
+#include "platform.h"
 #include <algorithm>
 #include <cstdio>
 
 namespace skrif {
 
 static std::string slurp(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return {};
-    std::string s;
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    fclose(f);
+    std::string s = readFile(path);
     if (s.size() >= 3 && uint8_t(s[0]) == 0xEF && uint8_t(s[1]) == 0xBB && uint8_t(s[2]) == 0xBF) s.erase(0, 3);
     return s;
 }
@@ -138,18 +132,11 @@ std::vector<TextRef> findRefs(const Canon& canon, std::string_view text, int con
 
 void Intros::load(const std::wstring& dir, const Canon& canon, std::vector<std::string>* problems) {
     for (BookIntro& b : books_) b = BookIntro();
-    std::vector<std::wstring> files;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dir + L"\\*.md").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do { files.push_back(fd.cFileName); } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    std::sort(files.begin(), files.end());
+    std::vector<std::wstring> files = listFiles(dir, L".md");
     ShiftGuard guard(canon);
     auto note = [&](const std::string& s) { if (problems) problems->push_back(s); };
     for (const std::wstring& name : files) {
-        std::string src = slurp(dir + L"\\" + name);
+        std::string src = slurp(dir + L"/" + name);
         int cur = -1;
         std::string para;
         auto flush = [&] {

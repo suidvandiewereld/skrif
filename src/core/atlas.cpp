@@ -1,5 +1,4 @@
 #include "atlas.h"
-#include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -149,12 +148,6 @@ bool decodeTile(const uint8_t* data, size_t size, int16_t* px) {
     return br.ok;
 }
 
-Atlas::~Atlas() {
-    if (base_) UnmapViewOfFile(base_);
-    if (mapping_) CloseHandle(HANDLE(mapping_));
-    if (file_ && file_ != INVALID_HANDLE_VALUE) CloseHandle(HANDLE(file_));
-}
-
 template <class T>
 Arr<T> Atlas::section(uint32_t id, uint32_t index) const {
     const PackHeader* h = reinterpret_cast<const PackHeader*>(base_);
@@ -165,17 +158,10 @@ Arr<T> Atlas::section(uint32_t id, uint32_t index) const {
     return {};
 }
 
-bool Atlas::open(const wchar_t* path, std::string& error) {
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) { error = "The map file skrif.map was not found beside the program."; return false; }
-    file_ = f;
-    LARGE_INTEGER sz;
-    GetFileSizeEx(f, &sz);
-    size_ = size_t(sz.QuadPart);
-    HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!m) { error = "The map file could not be mapped."; return false; }
-    mapping_ = m;
-    base_ = static_cast<const uint8_t*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0));
+bool Atlas::open(const std::wstring& path, std::string& error) {
+    if (!file_.open(path)) { error = file_.found() ? "The map file could not be mapped." : "The map file skrif.map was not found beside the program."; return false; }
+    base_ = file_.data();
+    size_ = file_.size();
     if (!base_ || size_ < sizeof(PackHeader)) { error = "The map file could not be read."; return false; }
     const PackHeader* h = reinterpret_cast<const PackHeader*>(base_);
     if (h->magic != kMapMagic || h->version != kMapVersion) { error = "The map file is from another version of Skrif."; return false; }

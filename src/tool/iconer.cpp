@@ -1,17 +1,14 @@
-#include <windows.h>
-#include <wincodec.h>
-#include <wrl/client.h>
+#include "../core/platform.h"
+#include "image.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "windowscodecs.lib")
-#pragma comment(lib, "ole32.lib")
-
-using Microsoft::WRL::ComPtr;
+using skrif::encodePng;
 
 namespace {
 
@@ -138,47 +135,23 @@ Image render(int s) {
     return img;
 }
 
-std::vector<uint8_t> encodePng(IWICImagingFactory* wic, int w, int h, const uint8_t* bgra) {
-    std::vector<uint8_t> out;
-    ComPtr<IStream> stream;
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return out;
-    ComPtr<IWICBitmapEncoder> enc;
-    ComPtr<IWICBitmapFrameEncode> frame;
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) ||
-        FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
-        FAILED(enc->CreateNewFrame(&frame, nullptr)) ||
-        FAILED(frame->Initialize(nullptr)) ||
-        FAILED(frame->SetSize(UINT(w), UINT(h))) ||
-        FAILED(frame->SetPixelFormat(&fmt)) ||
-        FAILED(frame->WritePixels(UINT(h), UINT(w * 4), UINT(w * h * 4), const_cast<BYTE*>(bgra))) ||
-        FAILED(frame->Commit()) ||
-        FAILED(enc->Commit()))
-        return out;
-    STATSTG st{};
-    stream->Stat(&st, STATFLAG_NONAME);
-    out.resize(size_t(st.cbSize.QuadPart));
-    LARGE_INTEGER zero{};
-    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-    ULONG got = 0;
-    stream->Read(out.data(), ULONG(out.size()), &got);
-    out.resize(got);
-    return out;
+template <class T> void put(std::vector<uint8_t>& v, T x) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&x);
+    v.insert(v.end(), p, p + sizeof(T));
 }
 
 std::vector<uint8_t> encodeDib(const Image& img) {
     int w = img.w, h = img.h;
     int maskStride = ((w + 31) / 32) * 4;
-    BITMAPINFOHEADER bi{};
-    bi.biSize = sizeof(bi);
-    bi.biWidth = w;
-    bi.biHeight = h * 2;
-    bi.biPlanes = 1;
-    bi.biBitCount = 32;
-    bi.biCompression = BI_RGB;
-    bi.biSizeImage = DWORD(w * h * 4 + maskStride * h);
-    std::vector<uint8_t> out(sizeof(bi));
-    memcpy(out.data(), &bi, sizeof(bi));
+    std::vector<uint8_t> out;
+    put<uint32_t>(out, 40);
+    put<int32_t>(out, w);
+    put<int32_t>(out, h * 2);
+    put<uint16_t>(out, 1);
+    put<uint16_t>(out, 32);
+    put<uint32_t>(out, 0);
+    put<uint32_t>(out, uint32_t(w * h * 4 + maskStride * h));
+    for (int i = 0; i < 4; ++i) put<uint32_t>(out, 0);
     for (int y = h - 1; y >= 0; --y) {
         const uint8_t* row = &img.bgra[size_t(y) * w * 4];
         out.insert(out.end(), row, row + w * 4);
@@ -194,21 +167,16 @@ std::vector<uint8_t> encodeDib(const Image& img) {
 
 bool writeFile(const std::wstring& path, const std::vector<uint8_t>& data) {
     if (data.empty()) return false;
-    FILE* f = _wfopen(path.c_str(), L"wb");
+    FILE* f = skrif::openFile(path, "wb");
     if (!f) return false;
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
     fclose(f);
     return ok;
 }
 
-template <class T> void put(std::vector<uint8_t>& v, T x) {
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(&x);
-    v.insert(v.end(), p, p + sizeof(T));
-}
-
-std::vector<uint8_t> buildIco(IWICImagingFactory* wic, const std::vector<Image>& images) {
+std::vector<uint8_t> buildIco(const std::vector<Image>& images) {
     std::vector<std::vector<uint8_t>> blobs;
-    for (const Image& img : images) blobs.push_back(img.w >= 256 ? encodePng(wic, img.w, img.h, img.bgra.data()) : encodeDib(img));
+    for (const Image& img : images) blobs.push_back(img.w >= 256 ? encodePng(img.w, img.h, img.bgra.data()) : encodeDib(img));
     std::vector<uint8_t> out;
     put<uint16_t>(out, 0);
     put<uint16_t>(out, 1);
@@ -251,7 +219,7 @@ struct Sheet {
     }
 };
 
-std::vector<uint8_t> previewSheet(IWICImagingFactory* wic, const std::vector<Image>& images) {
+std::vector<uint8_t> previewSheet(const std::vector<Image>& images) {
     const int row[] = {16, 20, 24, 32, 40, 48, 64, 96, 128, 256};
     const int zoomed[][2] = {{16, 12}, {20, 10}, {24, 8}, {32, 6}, {48, 4}};
     auto find = [&](int s) -> const Image& {
@@ -283,24 +251,24 @@ std::vector<uint8_t> previewSheet(IWICImagingFactory* wic, const std::vector<Ima
             x += z[0] * z[1] + pad;
         }
     }
-    return encodePng(wic, sh.w, sh.h, sh.bgra.data());
+    return encodePng(sh.w, sh.h, sh.bgra.data());
 }
 
 }
 
-int wmain(int argc, wchar_t** argv) {
+static int run(const std::vector<std::wstring>& argv) {
+    size_t argc = argv.size();
     if (argc < 2) {
-        fwprintf(stderr, L"usage: skrif-icon out.ico [preview.png] [large.png]\n");
+        fprintf(stderr, "usage: skrif-icon out.ico [preview.png] [large.png]\n");
         return 1;
     }
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
-    ComPtr<IWICImagingFactory> wic;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return 1;
     const int sizes[] = {16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 256};
     std::vector<Image> images;
     for (int s : sizes) images.push_back(render(s));
-    if (!writeFile(argv[1], buildIco(wic.Get(), images))) return 1;
-    if (argc >= 3 && !writeFile(argv[2], previewSheet(wic.Get(), images))) return 1;
-    if (argc >= 4 && !writeFile(argv[3], encodePng(wic.Get(), images.back().w, images.back().h, images.back().bgra.data()))) return 1;
+    if (!writeFile(argv[1], buildIco(images))) return 1;
+    if (argc >= 3 && !writeFile(argv[2], previewSheet(images))) return 1;
+    if (argc >= 4 && !writeFile(argv[3], encodePng(images.back().w, images.back().h, images.back().bgra.data()))) return 1;
     return 0;
 }
+
+SKRIF_MAIN(run)

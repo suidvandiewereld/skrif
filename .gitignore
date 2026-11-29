@@ -2,6 +2,7 @@
 !/build/*.ps1
 /skrif.exe
 /skrif.old.exe
+/skrif
 /skrif.pack
 /skrif.map
 /user/

@@ -87,7 +87,7 @@ void App::layoutSynopsis() {
     const ParallelHeading& head = parallels_.headings()[std::max(0, s.heading)];
     const ParallelGroup& grp = parallels_.groups()[s.group];
     std::wstring kick = widen(head.title);
-    CharUpperBuffW(kick.data(), DWORD(kick.size()));
+    kick = upper(kick);
     TextStyle ks;
     ks.size = 11.5f;
     ks.tracking = 1.6f;
@@ -99,7 +99,7 @@ void App::layoutSynopsis() {
     ts.leading = 1.18f;
     syn_.titleY = y;
     syn_.title = g_.layout(widen(s.title), ts, std::max(200.0f, total - 190));
-    y += g_.layoutHeight(syn_.title.Get()) + 12;
+    y += g_.layoutHeight(syn_.title) + 12;
     TextStyle ms;
     ms.size = 13;
     ms.nowrap = true;
@@ -118,7 +118,7 @@ void App::layoutSynopsis() {
                                 : trw("Red marks wording found in this account alone. Grey marks words shared with only some of the others, and the commonest small words; black words stand in every account.", "Rooi merk bewoording wat net in hierdie verslag voorkom. Grys merk woorde wat net met sommige van die ander gedeel word, en die algemeenste klein woordjies; swart woorde staan in elke verslag.");
     syn_.legendY = y;
     syn_.legend = g_.layout(legend, ls, total);
-    y += g_.layoutHeight(syn_.legend.Get()) + 6;
+    y += g_.layoutHeight(syn_.legend) + 6;
     syn_.notes.clear();
     int ctxBook = syn_.slots.empty() ? -1 : c.ref(syn_.slots[0][0]).book;
     for (const std::string& note : s.notes) {
@@ -132,10 +132,10 @@ void App::layoutSynopsis() {
             uint32_t st = uint32_t(widen(view.substr(0, r.start)).size());
             uint32_t ln = uint32_t(widen(view.substr(r.start, r.length)).size());
             sn.links.push_back(SynNote::Link{st, ln, r.span});
-            g_.tint(sn.layout.Get(), st, ln, Role::Rubric);
+            g_.tint(sn.layout, st, ln, Role::Rubric);
         }
         sn.y = y + 4;
-        sn.h = g_.layoutHeight(sn.layout.Get());
+        sn.h = g_.layoutHeight(sn.layout);
         y = sn.y + sn.h;
         syn_.notes.push_back(std::move(sn));
     }
@@ -246,13 +246,13 @@ void App::layoutSynopsis() {
             cell.rtl = rtl;
             cell.layout = g_.layout(text, st, colW);
             for (const SynNumUI& nu : cell.nums) {
-                g_.size(cell.layout.Get(), nu.start, nu.len, fs * 0.64f);
-                g_.tint(cell.layout.Get(), nu.start, nu.len, Role::Rubric);
-                g_.face(cell.layout.Get(), nu.start, nu.len, Face::Body);
+                g_.size(cell.layout, nu.start, nu.len, fs * 0.64f);
+                g_.tint(cell.layout, nu.start, nu.len, Role::Rubric);
+                g_.face(cell.layout, nu.start, nu.len, Face::Body);
             }
             for (auto& [wi, role] : roles)
-                if (role != Role::Ink) g_.tint(cell.layout.Get(), cell.words[wi].start, cell.words[wi].len, role);
-            cell.h = g_.layoutHeight(cell.layout.Get());
+                if (role != Role::Ink) g_.tint(cell.layout, cell.words[wi].start, cell.words[wi].len, role);
+            cell.h = g_.layoutHeight(cell.layout);
         }
         for (const SynCellUI& cell : row.cells) row.h = std::max(row.h, cell.h);
         if (row.h <= 0) continue;
@@ -267,8 +267,8 @@ void App::layoutSynopsis() {
     TextStyle vs;
     vs.size = 14;
     vs.nowrap = true;
-    syn_.prev.Reset();
-    syn_.next.Reset();
+    syn_.prev.reset();
+    syn_.next.reset();
     if (syn_.section > 0) syn_.prev = g_.layout(widen(parallels_.section(syn_.section - 1).title), vs, total * 0.45f);
     if (syn_.section + 1 < parallels_.count()) {
         TextStyle rs = vs;
@@ -297,26 +297,26 @@ void App::drawSynopsis(float alpha) {
     float x0 = std::round(syn_.originX.v);
     float total = syn_.total;
     TextStyle sub;
-    g_.text(syn_.kicker.Get(), x0, oy + 34, t.rubric);
-    g_.text(syn_.title.Get(), x0, oy + syn_.titleY, t.ink);
+    g_.text(syn_.kicker, x0, oy + 34, t.rubric);
+    g_.text(syn_.title, x0, oy + syn_.titleY, t.ink);
     {
-        float bw = g_.layoutWidth(syn_.modeB.Get()), aw = g_.layoutWidth(syn_.modeA.Get());
+        float bw = g_.layoutWidth(syn_.modeB), aw = g_.layoutWidth(syn_.modeA);
         float bx = x0 + total - bw, ax = bx - 22 - aw;
         float my = oy + syn_.titleY + 10;
         bool hotA = syn_.hoverMode == 1, hotB = syn_.hoverMode == 2;
-        g_.text(syn_.modeA.Get(), ax, my, !syn_.original ? t.ink : (hotA ? t.soft : t.faint));
-        g_.text(syn_.modeB.Get(), bx, my, syn_.original ? t.ink : (hotB ? t.soft : t.faint));
+        g_.text(syn_.modeA, ax, my, !syn_.original ? t.ink : (hotA ? t.soft : t.faint));
+        g_.text(syn_.modeB, bx, my, syn_.original ? t.ink : (hotB ? t.soft : t.faint));
         float ux = syn_.original ? bx : ax, uw = syn_.original ? bw : aw;
         g_.fill(Rect{ux, my + 20, uw, 1.2f}, t.rubric);
     }
-    g_.text(syn_.legend.Get(), x0, oy + syn_.legendY, t.faint);
+    g_.text(syn_.legend, x0, oy + syn_.legendY, t.faint);
     for (size_t ni = 0; ni < syn_.notes.size(); ++ni) {
         SynNote& sn = syn_.notes[ni];
         if (syn_.hoverNote == int(ni) && syn_.hoverLink >= 0 && syn_.hoverLink < int(sn.links.size())) {
             const SynNote::Link& lk = sn.links[syn_.hoverLink];
-            for (const Rect& q : g_.rangeRects(sn.layout.Get(), lk.start, lk.len)) g_.fill(Rect{x0 + q.x, oy + sn.y + q.y + q.h - 3.5f, q.w, 1}, t.rubric);
+            for (const Rect& q : g_.rangeRects(sn.layout, lk.start, lk.len)) g_.fill(Rect{x0 + q.x, oy + sn.y + q.y + q.h - 3.5f, q.w, 1}, t.rubric);
         }
-        g_.text(sn.layout.Get(), x0, oy + sn.y, t.soft);
+        g_.text(sn.layout, x0, oy + sn.y, t.soft);
     }
     float colStep = syn_.colW + syn_.gap;
     int nc = int(syn_.cols.size());
@@ -324,7 +324,7 @@ void App::drawSynopsis(float alpha) {
     for (int ci = 0; ci < nc; ++ci) {
         float cx = x0 + ci * colStep;
         bool hot = syn_.hoverHead == ci;
-        g_.text(syn_.heads[ci].Get(), cx, hy, hot ? t.ink : t.rubric);
+        g_.text(syn_.heads[ci], cx, hy, hot ? t.ink : t.rubric);
         float ry = std::round(hy + 25) + 0.5f;
         g_.line(cx, ry, cx + syn_.colW, ry, t.rule, 1);
         g_.line(cx, ry, cx + 40, ry, t.rubric, 1);
@@ -351,16 +351,16 @@ void App::drawSynopsis(float alpha) {
                 auto w = syn_.where[lc][lt];
                 if (w.first != int(ri) || w.second < 0) continue;
                 const SynWordUI& sw = cell.words[w.second];
-                for (const Rect& q : g_.rangeRects(cell.layout.Get(), sw.start, sw.len)) {
+                for (const Rect& q : g_.rangeRects(cell.layout, sw.start, sw.len)) {
                     float inset = (q.h - lh * 0.84f) * 0.5f;
                     g_.fillRound(Rect{cx + q.x - 2, ry + q.y + inset, q.w + 4, q.h - 2 * inset}, 2.5f, lc == syn_.hoverCol ? t.wash : t.mark);
                 }
             }
             if (syn_.hoverNumCol == ci && syn_.hoverNum >= 0 && syn_.hoverNum < int(cell.nums.size()) && syn_.hoverNum >= 0) {
                 const SynNumUI& nu = cell.nums[syn_.hoverNum];
-                for (const Rect& q : g_.rangeRects(cell.layout.Get(), nu.start, nu.len)) g_.fill(Rect{cx + q.x, ry + q.y + q.h - 4.0f, q.w, 1}, t.rubric);
+                for (const Rect& q : g_.rangeRects(cell.layout, nu.start, nu.len)) g_.fill(Rect{cx + q.x, ry + q.y + q.h - 4.0f, q.w, 1}, t.rubric);
             }
-            g_.text(cell.layout.Get(), cx, ry, t.ink);
+            g_.text(cell.layout, cx, ry, t.ink);
         }
     }
     float ny = oy + syn_.navY;
@@ -371,13 +371,13 @@ void App::drawSynopsis(float alpha) {
     g_.line(x0, std::round(ny - 14) + 0.5f, x0 + total, std::round(ny - 14) + 0.5f, t.rule, 1);
     if (syn_.prev) {
         g_.label(trw("PREVIOUS", "VORIGE"), cap, x0, ny, 200, t.faint);
-        g_.text(syn_.prev.Get(), x0, ny + 18, syn_.hoverNav == -1 ? t.ink : t.soft);
+        g_.text(syn_.prev, x0, ny + 18, syn_.hoverNav == -1 ? t.ink : t.soft);
     }
     if (syn_.next) {
         TextStyle rc = cap;
         rc.right = true;
         g_.label(trw("NEXT", "VOLGENDE"), rc, x0 + total - 200, ny, 200, t.faint);
-        g_.text(syn_.next.Get(), x0 + total - total * 0.45f, ny + 18, syn_.hoverNav == 1 ? t.ink : t.soft);
+        g_.text(syn_.next, x0 + total - total * 0.45f, ny + 18, syn_.hoverNav == 1 ? t.ink : t.soft);
     }
     g_.popOpacity();
     float viewH = area.h;
@@ -402,7 +402,7 @@ Action App::synopsisHit(float x, float y, bool click) {
     float x0 = std::round(syn_.originX.v);
     float total = syn_.total;
     {
-        float bw = g_.layoutWidth(syn_.modeB.Get()), aw = g_.layoutWidth(syn_.modeA.Get());
+        float bw = g_.layoutWidth(syn_.modeB), aw = g_.layoutWidth(syn_.modeA);
         float bx = x0 + total - bw, ax = bx - 22 - aw;
         float my = oy + syn_.titleY + 10;
         if (y >= my - 8 && y < my + 26) {
@@ -417,7 +417,7 @@ Action App::synopsisHit(float x, float y, bool click) {
         float ny = oy + sn.y;
         if (y < ny || y >= ny + sn.h) continue;
         bool inside = false;
-        int pos = g_.hitTest(sn.layout.Get(), x - x0, y - ny, &inside);
+        int pos = g_.hitTest(sn.layout, x - x0, y - ny, &inside);
         if (!inside) return none;
         for (size_t li = 0; li < sn.links.size(); ++li)
             if (uint32_t(pos) >= sn.links[li].start && uint32_t(pos) < sn.links[li].start + sn.links[li].len) {
@@ -471,7 +471,7 @@ Action App::synopsisHit(float x, float y, bool click) {
         SynCellUI& cell = row.cells[ci];
         if (!cell.layout) return none;
         bool inside = false;
-        int pos = g_.hitTest(cell.layout.Get(), x - cx, y - ry, &inside);
+        int pos = g_.hitTest(cell.layout, x - cx, y - ry, &inside);
         if (!inside) return none;
         for (size_t k = 0; k < cell.nums.size(); ++k)
             if (uint32_t(pos) >= cell.nums[k].start && uint32_t(pos) < cell.nums[k].start + cell.nums[k].len + 1) {

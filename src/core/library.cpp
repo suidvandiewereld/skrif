@@ -1,5 +1,4 @@
 #include "library.h"
-#include <windows.h>
 #include <algorithm>
 
 namespace skrif {
@@ -26,12 +25,6 @@ std::pair<int, int> Index::prefix(std::string_view t) const {
     return {lo, end};
 }
 
-Library::~Library() {
-    if (base_) UnmapViewOfFile(base_);
-    if (mapping_) CloseHandle(HANDLE(mapping_));
-    if (file_ && file_ != INVALID_HANDLE_VALUE) CloseHandle(HANDLE(file_));
-}
-
 template <class T>
 Arr<T> Library::section(uint32_t id, uint32_t index) const {
     for (uint32_t i = 0; i < header_->sections; ++i)
@@ -49,17 +42,10 @@ Index Library::loadIndex(uint32_t index) const {
     return ix;
 }
 
-bool Library::open(const wchar_t* path, std::string& error) {
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) { error = "The data pack skrif.pack was not found beside the program."; return false; }
-    file_ = f;
-    LARGE_INTEGER sz;
-    GetFileSizeEx(f, &sz);
-    size_ = size_t(sz.QuadPart);
-    HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!m) { error = "The data pack could not be mapped."; return false; }
-    mapping_ = m;
-    base_ = static_cast<const uint8_t*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0));
+bool Library::open(const std::wstring& path, std::string& error) {
+    if (!file_.open(path)) { error = file_.found() ? "The data pack could not be mapped." : "The data pack skrif.pack was not found beside the program."; return false; }
+    base_ = file_.data();
+    size_ = file_.size();
     if (!base_ || size_ < sizeof(PackHeader)) { error = "The data pack could not be read."; return false; }
     header_ = reinterpret_cast<const PackHeader*>(base_);
     if (header_->magic != kMagic || header_->version != kVersion) { error = "The data pack was built for another version. Run skrif-pack again."; return false; }

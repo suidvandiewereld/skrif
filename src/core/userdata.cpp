@@ -1,28 +1,22 @@
 #include "userdata.h"
-#include <windows.h>
+#include "platform.h"
 #include <cstdio>
 
 namespace skrif {
 
 static std::string slurp(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return {};
-    std::string s;
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    fclose(f);
+    std::string s = readFile(path);
     if (s.size() >= 3 && uint8_t(s[0]) == 0xEF && uint8_t(s[1]) == 0xBB && uint8_t(s[2]) == 0xBF) s.erase(0, 3);
     return s;
 }
 
 static void spit(const std::wstring& path, const std::string& data) {
     std::wstring tmp = path + L".tmp";
-    FILE* f = _wfopen(tmp.c_str(), L"wb");
+    FILE* f = openFile(tmp, "wb");
     if (!f) return;
     fwrite(data.data(), 1, data.size(), f);
     fclose(f);
-    MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    replaceFile(tmp, path);
 }
 
 static std::string osisId(const Canon& c, int vid) {
@@ -33,10 +27,10 @@ static std::string osisId(const Canon& c, int vid) {
 void UserData::open(const std::wstring& dir, const Canon& canon) {
     dir_ = dir;
     canon_ = &canon;
-    CreateDirectoryW(dir.c_str(), nullptr);
+    makeDir(dir);
     const uint8_t* keep = canon.shift;
     const_cast<Canon&>(canon).shift = nullptr;
-    std::string src = slurp(dir + L"\\notes.txt");
+    std::string src = slurp(dir + L"/notes.txt");
     int cur = -1;
     std::string body;
     auto flush = [&] {
@@ -67,7 +61,7 @@ void UserData::open(const std::wstring& dir, const Canon& canon) {
     flush();
     const_cast<Canon&>(canon).shift = keep;
 
-    std::string st = slurp(dir + L"\\state.txt");
+    std::string st = slurp(dir + L"/state.txt");
     p = 0;
     while (p < st.size()) {
         size_t e = st.find('\n', p);
@@ -99,13 +93,13 @@ void UserData::save() {
             }
             out += "\n";
         }
-        spit(dir_ + L"\\notes.txt", out);
+        spit(dir_ + L"/notes.txt", out);
         dirtyNotes_ = false;
     }
     if (dirtyState_) {
         std::string out;
         for (const auto& kv : state_) out += kv.first + "=" + kv.second + "\n";
-        spit(dir_ + L"\\state.txt", out);
+        spit(dir_ + L"/state.txt", out);
         dirtyState_ = false;
     }
 }

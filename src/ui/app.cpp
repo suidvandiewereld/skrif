@@ -1,41 +1,14 @@
 #include "app.h"
-#include <dwmapi.h>
-#include <shellapi.h>
-#include <windowsx.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cwctype>
-
-#pragma comment(lib, "dwmapi.lib")
-#pragma comment(lib, "user32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "advapi32.lib")
 
 namespace skrif {
 
 static Color withAlpha(const Color& c, float a) { return Color{c.r, c.g, c.b, c.a * a}; }
-
-std::wstring clipboardText(HWND hwnd) {
-    std::wstring out;
-    if (!OpenClipboard(hwnd)) return out;
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-        if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) { out = p; GlobalUnlock(h); }
-    }
-    CloseClipboard();
-    return out;
-}
-
-void setClipboardText(HWND hwnd, const std::wstring& text) {
-    if (!OpenClipboard(hwnd)) return;
-    EmptyClipboard();
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-        memcpy(GlobalLock(h), text.c_str(), bytes);
-        GlobalUnlock(h);
-        SetClipboardData(CF_UNICODETEXT, h);
-    }
-    CloseClipboard();
-}
 
 const wchar_t* App::tr(const char* en, const char* af) {
     const char* s = lang_ == Lang::Afrikaans ? af : en;
@@ -47,28 +20,22 @@ const wchar_t* App::tr(const char* en, const char* af) {
 
 std::wstring App::trw(const char* en, const char* af) { return tr(en, af); }
 
-static bool systemDark() {
-    DWORD v = 1, size = sizeof(v);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size);
-    return v == 0;
-}
-
 bool App::init(const std::wstring& base, std::string& error) {
     base_ = base;
-    if (!lib_.open((base + L"\\skrif.pack").c_str(), error)) return false;
+    if (!lib_.open(base + L"/skrif.pack", error)) return false;
     searcher_ = std::make_unique<Searcher>(lib_);
-    if (!g_.init(base + L"\\fonts", error)) return false;
-    user_.open(base + L"\\user", lib_.canon);
+    if (!g_.init(base + L"/fonts", error)) return false;
+    user_.open(userDataDir(base), lib_.canon);
     columns_.clear();
-    intros_.load(base + L"\\content\\books", lib_.canon);
-    parallels_.load(base + L"\\content\\parallels.md", lib_.canon);
-    readings_.load(base + L"\\content\\readings.md", lib_.canon);
+    intros_.load(base + L"/content/books", lib_.canon);
+    parallels_.load(base + L"/content/parallels.md", lib_.canon);
+    readings_.load(base + L"/content/readings.md", lib_.canon);
     calendar_.load(lib_);
     tradition_ = traditionFromKey(user_.get("tradition", ""));
     rebuildShelf();
     {
         std::string mapError;
-        if (atlas_.open((base + L"\\skrif.map").c_str(), mapError)) loadJourneys(base + L"\\content\\journeys.md");
+        if (atlas_.open(base + L"/skrif.map", mapError)) loadJourneys(base + L"/content/journeys.md");
     }
     std::string cols = user_.get("columns", "KJV");
     if (user_.get("language", "").empty() && cols == "AFR") cols = "KJV";
@@ -85,15 +52,13 @@ bool App::init(const std::wstring& base, std::string& error) {
     if (columns_.empty() || columns_[0] == kOriginal) columns_.insert(columns_.begin(), std::max(0, lib_.taggedTranslation()));
     zoom_ = std::clamp(float(atof(user_.get("zoom", "19").c_str())), 14.0f, 30.0f);
     std::string th = user_.get("theme", "");
-    dark_ = th.empty() ? systemDark() : th == "dark";
+    dark_ = th.empty() ? systemPrefersDark() : th == "dark";
     themeMix_.snap(dark_ ? 1.0f : 0.0f);
     redLetter_ = user_.get("redletter", "0") == "1";
     greekTR_ = user_.get("greek", "NA") == "TR";
     applyNumbering();
     theme_ = dark_ ? darkTheme() : lightTheme();
     fade_.snap(1);
-    QueryPerformanceFrequency(&freq_);
-    QueryPerformanceCounter(&last_);
     return true;
 }
 
@@ -112,47 +77,60 @@ void App::saveState() {
     user_.set("greek", greekTR_ ? "TR" : "NA");
     user_.set("language", lang_ == Lang::Afrikaans ? "af" : "en");
     if (!blocks_.empty()) user_.set("verse", std::to_string(topVid()));
-    if (hwnd_) {
-        WINDOWPLACEMENT wp{sizeof(wp)};
-        if (GetWindowPlacement(hwnd_, &wp)) {
-            char w[96];
-            snprintf(w, sizeof(w), "%ld,%ld,%ld,%ld,%d", wp.rcNormalPosition.left, wp.rcNormalPosition.top, wp.rcNormalPosition.right, wp.rcNormalPosition.bottom, wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0);
-            user_.set("window", w);
-        }
+    if (host_) {
+        std::string placement = host_->placement();
+        if (!placement.empty()) user_.set("window", placement);
     }
     commitNote();
     user_.save();
 }
 
+void App::attach(Host* host) {
+    host_ = host;
+    syncChrome();
+}
+
 void App::invalidate() {
     animating_ = true;
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    if (host_) host_->invalidate();
 }
 
-void App::syncTitleBar() {
-    if (!hwnd_) return;
-    BOOL dk = themeMix_.v > 0.5f;
-    DwmSetWindowAttribute(hwnd_, 20, &dk, sizeof(dk));
-    auto ref = [](const Color& c) { return COLORREF(RGB(int(c.r * 255 + 0.5f), int(c.g * 255 + 0.5f), int(c.b * 255 + 0.5f))); };
-    COLORREF cap = ref(theme_.paper), txt = ref(theme_.faint), bord = ref(theme_.rule);
-    DwmSetWindowAttribute(hwnd_, 35, &cap, sizeof(cap));
-    DwmSetWindowAttribute(hwnd_, 36, &txt, sizeof(txt));
-    DwmSetWindowAttribute(hwnd_, 34, &bord, sizeof(bord));
+void App::syncChrome() {
+    if (host_) host_->chrome(theme_, themeMix_.v > 0.5f);
 }
 
-void App::syncIcons() {
-    if (!hwnd_) return;
-    UINT dpi = GetDpiForWindow(hwnd_);
-    HINSTANCE inst = GetModuleHandleW(nullptr);
-    const int metric[2] = {SM_CXSMICON, SM_CXICON};
-    for (int i = 0; i < 2; ++i) {
-        int px = GetSystemMetricsForDpi(metric[i], dpi);
-        HICON icon = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_DEFAULTCOLOR));
-        if (!icon) continue;
-        SendMessageW(hwnd_, WM_SETICON, i ? ICON_BIG : ICON_SMALL, reinterpret_cast<LPARAM>(icon));
-        if (icons_[i]) DestroyIcon(icons_[i]);
-        icons_[i] = icon;
+void App::rescaled() {
+    builtColW_ = -1;
+    invalidate();
+}
+
+void App::startInteractive() {
+    interactive_ = true;
+    if (tradition_ == Tradition::Unset) {
+        openOnboarding(true);
+        onboard_.t.snap(1);
     }
+}
+
+void App::pointerMove(float x, float y) { onMouseMove(x, y); }
+
+void App::pointerDown(float x, float y, bool dbl, bool shift, bool ctrl) { onClick(x, y, dbl, shift, ctrl); }
+
+void App::pointerUp(float x, float y) {
+    if (railDrag_) {
+        railDrag_ = false;
+        if (host_) host_->capture(false);
+    }
+    if (map_.drag) mapMouseUp(x, y);
+}
+
+void App::pointerLeave() {
+    mx_ = my_ = -1;
+    hover_ = Hover();
+    railHoverY_ = -1;
+    railLabel_.target = 0;
+    wantPopover(Span(), 0, 0);
+    invalidate();
 }
 
 void App::setTheme(bool dark, bool animate) {
@@ -198,7 +176,7 @@ void App::frame(float dt) {
     }
     theme_ = mixTheme(lightTheme(), darkTheme(), std::clamp(themeMix_.v, 0.0f, 1.0f));
     g_.setRoles(theme_);
-    if (themeMoving || time_ < 0.5) syncTitleBar();
+    if (themeMoving || time_ < 0.5) syncChrome();
     computeGeo();
     moving |= originX_.step(dt, 230);
     moving |= marginA_.step(dt, 200);
@@ -274,10 +252,10 @@ void App::draw() {
         s.size = 14;
         s.nowrap = true;
         auto l = g_.layout(toast_, s, 600);
-        float w = g_.layoutWidth(l.Get()) + 36, h = 38;
+        float w = g_.layoutWidth(l) + 36, h = 38;
         float x = geo_.reader.x + (geo_.reader.w - w) * 0.5f, y = g_.height() - 70 + (1 - toastT_.v) * 10;
         g_.fill(Rect{x, y, w, h}, withAlpha(theme_.ink, 0.94f * toastT_.v));
-        g_.text(l.Get(), x + 18, y + 8.5f, withAlpha(theme_.paper, toastT_.v));
+        g_.text(l, x + 18, y + 8.5f, withAlpha(theme_.paper, toastT_.v));
     }
     g_.end();
 }
@@ -302,7 +280,7 @@ static std::vector<TopItem> topItems(Gfx& g, const Geo& geo, const Library& lib,
     s.tracking = 0.5f;
     float x = geo.top.x + 30;
     auto add = [&](const std::wstring& label, Action a, bool on, bool rightSide, float& cursor) {
-        float w = g.layoutWidth(g.layout(label, s, 300).Get());
+        float w = g.layoutWidth(g.layout(label, s, 300));
         TopItem it;
         it.label = label;
         it.act = a;
@@ -366,21 +344,21 @@ void App::drawTop() {
     Ref r = lib_.canon.ref(topVid(&off));
     std::wstring head = widen(bookName(r.book, lang_));
     if (r.book == 18) head = L"Psalm";
-    CharUpperBuffW(head.data(), DWORD(head.size()));
+    head = upper(head);
     if (lib_.canon.chaptersIn[r.book] > 1) head += L"  " + std::to_wstring(r.chapter);
     if (view_ == View::Parallels && syn_.section >= 0) {
         head = widen(parallels_.groups()[parallels_.section(syn_.section).group].title);
-        CharUpperBuffW(head.data(), DWORD(head.size()));
+        head = upper(head);
     } else if (view_ == View::Map && map_.journey >= 0) {
         head = widen(journeys_[map_.journey].title);
-        CharUpperBuffW(head.data(), DWORD(head.size()));
+        head = upper(head);
     }
     TextStyle hs;
     hs.size = 11.5f;
     hs.tracking = 2.0f;
     hs.nowrap = true;
     auto hl = g_.layout(head, hs, 600);
-    float hw = g_.layoutWidth(hl.Get());
+    float hw = g_.layoutWidth(hl);
     float fullW = geo_.ncol * geo_.colW + (geo_.ncol - 1) * geo_.colGap;
     float hx = geo_.textX + (fullW - hw) * 0.5f;
     if (view_ == View::Parallels && syn_.section >= 0) hx = std::round(syn_.originX.v + (syn_.total - hw) * 0.5f);
@@ -392,7 +370,7 @@ void App::drawTop() {
     if (rightStart - leftEnd - 32 < hw) return;
     hx = std::clamp(hx, leftEnd + 16, rightStart - hw - 16);
     bool hot = my_ >= 10 && my_ < 46 && mx_ >= hx - 14 && mx_ < hx + hw + 14;
-    g_.text(hl.Get(), hx, 20.5f, hot ? t.ink : t.rubric);
+    g_.text(hl, hx, 20.5f, hot ? t.ink : t.rubric);
 }
 
 Action App::topHit(float x, float y, bool* any) {
@@ -757,7 +735,7 @@ void App::wantPopover(Span sp, float x, float y) {
         bs.size = 15;
         bs.leading = 1.5f;
         pop_.body = g_.layout(text, bs, pop_.w - 36);
-        pop_.h = 16 + 22 + g_.layoutHeight(pop_.body.Get()) + 18;
+        pop_.h = 16 + 22 + g_.layoutHeight(pop_.body) + 18;
     }
     float px = x + 18, py = y + 20;
     if (px + pop_.w > g_.width() - 12) px = x - pop_.w - 18;
@@ -778,8 +756,8 @@ void App::drawPopover() {
     g_.fill(box, t.raised);
     g_.stroke(box, t.rule);
     g_.fill(Rect{box.x, box.y, 2, box.h}, t.rubric);
-    g_.text(pop_.head.Get(), box.x + 18, box.y + 14, t.rubric);
-    g_.text(pop_.body.Get(), box.x + 18, box.y + 38, t.ink);
+    g_.text(pop_.head, box.x + 18, box.y + 14, t.rubric);
+    g_.text(pop_.body, box.x + 18, box.y + 38, t.ink);
     g_.popOpacity();
 }
 
@@ -854,7 +832,7 @@ void App::drawHelp() {
     g_.popOpacity();
 }
 
-void App::copyText(const std::wstring& text) { setClipboardText(hwnd_, text); }
+void App::copyText(const std::wstring& text) { if (host_) host_->setClipboard(text); }
 
 void App::copyVerses(bool latex) {
     const Canon& c = lib_.canon;
@@ -1134,7 +1112,7 @@ void App::onMouseMove(float x, float y) {
             synopsisHit(-1, -1, false);
             Action a = paneHit(x, y, false);
             hand = a.kind != Action::None && !(a.kind == Action::Command && a.s == "note");
-            if (a.kind == Action::Command && a.s == "note") SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+            if (a.kind == Action::Command && a.s == "note") { if (host_) host_->pointer(Pointer::Text); }
             if (a.kind == Action::Go && (mode_ == PaneMode::Conf || mode_ == PaneMode::Book)) preview = Span{a.a, std::max(a.a, a.b)};
         } else if (geo_.top.has(x, y)) {
             hover_ = Hover();
@@ -1175,7 +1153,7 @@ void App::onMouseMove(float x, float y) {
         }
     }
     wantPopover(preview, x, y);
-    if (hand) SetCursor(LoadCursor(nullptr, IDC_HAND));
+    if (hand && host_) host_->pointer(Pointer::Hand);
     invalidate();
 }
 
@@ -1200,7 +1178,7 @@ void App::onClick(float x, float y, bool dbl, bool shift, bool ctrl) {
     if (geo_.rail.has(x, y)) {
         if (view_ == View::Parallels) setView(View::Reader);
         railDrag_ = true;
-        SetCapture(hwnd_);
+        if (host_) host_->capture(true);
         int from = topVid();
         if (history_.empty() || history_.back() != from) { history_.push_back(from); historyAt_ = int(history_.size()) - 1; }
         goTo(int(lib_.canon.verseStart[railChapterAt(y)]), false, false);
@@ -1300,29 +1278,29 @@ void App::onWheel(float delta, bool ctrl) {
     scrollBy(-delta * zoom_ * 1.5f * 3.2f);
 }
 
-void App::onKey(WPARAM vk, bool ctrl, bool shift, bool alt) {
+void App::onKey(int vk, bool ctrl, bool shift, bool alt) {
     wantPopover(Span(), 0, 0);
     if (onboard_.open) { onboardingKey(vk); return; }
-    if (vk == VK_F1) { command("help"); return; }
-    if (helpOpen_) { if (vk == VK_ESCAPE) command("help"); return; }
+    if (vk == key::F1) { command("help"); return; }
+    if (helpOpen_) { if (vk == key::Escape) command("help"); return; }
     if (paletteOpen_) {
-        if (vk == VK_ESCAPE) closePalette();
-        else if (vk == VK_RETURN) {
+        if (vk == key::Escape) closePalette();
+        else if (vk == key::Return) {
             updateSuggestions();
             if (suggestionAt_ >= 0 && suggestionAt_ < int(suggestions_.size())) {
                 Action a = suggestions_[suggestionAt_].act;
                 closePalette();
                 perform(a);
             }
-        } else if (vk == VK_DOWN || (vk == VK_TAB && !shift)) { if (!suggestions_.empty()) suggestionAt_ = (suggestionAt_ + 1) % int(suggestions_.size()); }
-        else if (vk == VK_UP || (vk == VK_TAB && shift)) { if (!suggestions_.empty()) suggestionAt_ = (suggestionAt_ + int(suggestions_.size()) - 1) % int(suggestions_.size()); }
-        else input_.key(vk, ctrl, shift, g_, hwnd_);
+        } else if (vk == key::Down || (vk == key::Tab && !shift)) { if (!suggestions_.empty()) suggestionAt_ = (suggestionAt_ + 1) % int(suggestions_.size()); }
+        else if (vk == key::Up || (vk == key::Tab && shift)) { if (!suggestions_.empty()) suggestionAt_ = (suggestionAt_ + int(suggestions_.size()) - 1) % int(suggestions_.size()); }
+        else input_.press(vk, ctrl, shift, g_, host_);
         invalidate();
         return;
     }
     if (noteFocus_) {
-        if (vk == VK_ESCAPE) { noteFocus_ = false; commitNote(); }
-        else noteEdit_.key(vk, ctrl, shift, g_, hwnd_);
+        if (vk == key::Escape) { noteFocus_ = false; commitNote(); }
+        else noteEdit_.press(vk, ctrl, shift, g_, host_);
         noteEdit_.dirty = true;
         doc_.width = -1;
         invalidate();
@@ -1331,8 +1309,8 @@ void App::onKey(WPARAM vk, bool ctrl, bool shift, bool alt) {
     float line = zoom_ * 1.5f;
     const Canon& c = lib_.canon;
     if (alt) {
-        if (vk == VK_LEFT && historyAt_ > 0) goTo(history_[--historyAt_], false, false);
-        else if (vk == VK_RIGHT && historyAt_ + 1 < int(history_.size())) goTo(history_[++historyAt_], false, false);
+        if (vk == key::Left && historyAt_ > 0) goTo(history_[--historyAt_], false, false);
+        else if (vk == key::Right && historyAt_ + 1 < int(history_.size())) goTo(history_[++historyAt_], false, false);
         return;
     }
     if (ctrl && shift && vk == 'M') { command("map"); return; }
@@ -1367,60 +1345,60 @@ void App::onKey(WPARAM vk, bool ctrl, bool shift, bool alt) {
                 doc_.scroll.target = 1e7f;
                 return;
             case 'C': copyVerses(shift); return;
-            case VK_OEM_PLUS: case VK_ADD: command("zoomin"); return;
-            case VK_OEM_MINUS: case VK_SUBTRACT: command("zoomout"); return;
+            case key::Plus: case key::Add: command("zoomin"); return;
+            case key::Minus: case key::Subtract: command("zoomout"); return;
             case '0': command("zoomreset"); return;
-            case VK_UP:
-            case VK_DOWN: {
+            case key::Up:
+            case key::Down: {
                 int v = focus_ >= 0 ? focus_ : topVid();
                 Row* r = findRow(v);
-                int step = vk == VK_DOWN ? (r ? r->span : 1) : -1;
+                int step = vk == key::Down ? (r ? r->span : 1) : -1;
                 if (focus_ >= 0) v = std::clamp(v + step, 0, c.verseCount() - 1);
-                if (vk == VK_UP) { Row* p = findRow(v); if (p) v = p->vid; }
+                if (vk == key::Up) { Row* p = findRow(v); if (p) v = p->vid; }
                 if (!findRow(v)) goTo(v, false, true);
                 else { setFocus(v, false); scrollIntoView(v); }
                 return;
             }
-            case VK_HOME: goTo(int(c.verseStart[c.chapterStart[c.ref(topVid()).book]]), true, false); return;
+            case key::Home: goTo(int(c.verseStart[c.chapterStart[c.ref(topVid()).book]]), true, false); return;
         }
         return;
     }
     if (view_ == View::Parallels) {
         float page = geo_.reader.h * 0.86f, step = syn_.fontSize * 1.55f * 3;
         switch (vk) {
-            case VK_ESCAPE: if (paneOpen_) closePane(); else setView(View::Reader); return;
-            case VK_LEFT: if (syn_.section > 0) openParallel(syn_.section - 1); return;
-            case VK_RIGHT: if (syn_.section + 1 < parallels_.count()) openParallel(syn_.section + 1); return;
-            case VK_UP: syn_.scroll.target -= step; invalidate(); return;
-            case VK_DOWN: syn_.scroll.target += step; invalidate(); return;
-            case VK_PRIOR: syn_.scroll.target -= page; invalidate(); return;
-            case VK_NEXT: case VK_SPACE: syn_.scroll.target += shift ? -page : page; invalidate(); return;
-            case VK_HOME: syn_.scroll.target = 0; invalidate(); return;
-            case VK_END: syn_.scroll.target = 1e7f; invalidate(); return;
+            case key::Escape: if (paneOpen_) closePane(); else setView(View::Reader); return;
+            case key::Left: if (syn_.section > 0) openParallel(syn_.section - 1); return;
+            case key::Right: if (syn_.section + 1 < parallels_.count()) openParallel(syn_.section + 1); return;
+            case key::Up: syn_.scroll.target -= step; invalidate(); return;
+            case key::Down: syn_.scroll.target += step; invalidate(); return;
+            case key::PageUp: syn_.scroll.target -= page; invalidate(); return;
+            case key::PageDown: case key::Space: syn_.scroll.target += shift ? -page : page; invalidate(); return;
+            case key::Home: syn_.scroll.target = 0; invalidate(); return;
+            case key::End: syn_.scroll.target = 1e7f; invalidate(); return;
             default: break;
         }
     }
     switch (vk) {
-        case VK_ESCAPE:
+        case key::Escape:
             if (paneOpen_) closePane();
             else if (view_ != View::Reader) setView(View::Reader);
             else setFocus(-1, false);
             break;
-        case VK_UP: scrollBy(-line * 3); break;
-        case VK_DOWN: scrollBy(line * 3); break;
-        case VK_PRIOR: scrollBy(-geo_.reader.h * 0.86f); break;
-        case VK_NEXT: case VK_SPACE: scrollBy((shift ? -1.0f : 1.0f) * geo_.reader.h * 0.86f); break;
-        case VK_HOME: goTo(int(c.verseStart[c.chapterOf(topVid())]), false, false); break;
-        case VK_END: {
+        case key::Up: scrollBy(-line * 3); break;
+        case key::Down: scrollBy(line * 3); break;
+        case key::PageUp: scrollBy(-geo_.reader.h * 0.86f); break;
+        case key::PageDown: case key::Space: scrollBy((shift ? -1.0f : 1.0f) * geo_.reader.h * 0.86f); break;
+        case key::Home: goTo(int(c.verseStart[c.chapterOf(topVid())]), false, false); break;
+        case key::End: {
             int ci = std::min(c.chapterOf(topVid()) + 1, c.chapterCount() - 1);
             goTo(int(c.verseStart[ci]), false, false);
             break;
         }
-        case VK_RETURN:
+        case key::Return:
             if (paneOpen_ && mode_ == PaneMode::Verse) closePane();
             else { paneVid_ = focus_ >= 0 ? focus_ : topVid(); if (focus_ < 0) setFocus(paneVid_, false); openPane(PaneMode::Verse); }
             break;
-        case VK_TAB:
+        case key::Tab:
             if (paneOpen_) {
                 std::vector<PaneMode> tabs = paneTabs();
                 int at = int(std::find(tabs.begin(), tabs.end(), mode_) - tabs.begin());
@@ -1534,8 +1512,8 @@ void App::script(const std::wstring& lineW) {
     else if (cmd == "move") { float x = 0, y = 0; sscanf(arg.c_str(), "%f %f", &x, &y); onMouseMove(x, y); }
     else if (cmd == "click") { float x = 0, y = 0; sscanf(arg.c_str(), "%f %f", &x, &y); onMouseMove(x, y); onClick(x, y, false, false, false); }
     else if (cmd == "dblclick") { float x = 0, y = 0; sscanf(arg.c_str(), "%f %f", &x, &y); onMouseMove(x, y); onClick(x, y, true, false, false); }
-    else if (cmd == "key") onKey(WPARAM(atoi(arg.c_str())), false, false, false);
-    else if (cmd == "ctrl") onKey(WPARAM(arg.empty() ? 0 : arg[0]), true, false, false);
+    else if (cmd == "key") onKey(atoi(arg.c_str()), false, false, false);
+    else if (cmd == "ctrl") onKey(arg.empty() ? 0 : arg[0], true, false, false);
     else if (cmd == "wait") {
         int n = std::max(1, atoi(arg.c_str()));
         for (int i = 0; i < n; ++i) frame(1.0f / 60.0f);
@@ -1552,160 +1530,11 @@ bool App::shot(const std::wstring& path, int w, int h, float scale, const std::v
         for (int i = 0; i < n; ++i) frame(1.0f / 60.0f);
     }
     for (int i = 0; i < settle; ++i) frame(1.0f / 60.0f);
-    return g_.savePng(path.c_str());
+    return g_.savePng(path);
 }
 
-LRESULT App::wnd(HWND h, UINT m, WPARAM w, LPARAM l) {
-    auto mouse = [&](float& x, float& y) { x = float(GET_X_LPARAM(l)) / g_.scale(); y = float(GET_Y_LPARAM(l)) / g_.scale(); };
-    switch (m) {
-        case WM_SIZE:
-            if (w != SIZE_MINIMIZED) { g_.resize(); invalidate(); }
-            return 0;
-        case WM_DPICHANGED: {
-            RECT* r = reinterpret_cast<RECT*>(l);
-            SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
-            g_.resize();
-            builtColW_ = -1;
-            syncIcons();
-            invalidate();
-            return 0;
-        }
-        case WM_ERASEBKGND: return 1;
-        case WM_PAINT: {
-            LARGE_INTEGER now;
-            QueryPerformanceCounter(&now);
-            float dt = float(double(now.QuadPart - last_.QuadPart) / double(freq_.QuadPart));
-            last_ = now;
-            frame(std::clamp(dt, 0.0005f, 0.05f));
-            ValidateRect(h, nullptr);
-            if (animating_) InvalidateRect(h, nullptr, FALSE);
-            return 0;
-        }
-        case WM_MOUSEMOVE: {
-            float x, y;
-            mouse(x, y);
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
-            TrackMouseEvent(&tme);
-            onMouseMove(x, y);
-            return 0;
-        }
-        case WM_MOUSELEAVE:
-            mx_ = my_ = -1;
-            hover_ = Hover();
-            railHoverY_ = -1;
-            railLabel_.target = 0;
-            wantPopover(Span(), 0, 0);
-            invalidate();
-            return 0;
-        case WM_LBUTTONDOWN:
-        case WM_LBUTTONDBLCLK: {
-            float x, y;
-            mouse(x, y);
-            SetFocus(h);
-            onClick(x, y, m == WM_LBUTTONDBLCLK, (w & MK_SHIFT) != 0, (w & MK_CONTROL) != 0);
-            return 0;
-        }
-        case WM_LBUTTONUP: {
-            if (railDrag_) { railDrag_ = false; ReleaseCapture(); }
-            float x, y;
-            mouse(x, y);
-            if (map_.drag) mapMouseUp(x, y);
-            return 0;
-        }
-        case WM_XBUTTONUP:
-            onKey(GET_XBUTTON_WPARAM(w) == XBUTTON1 ? VK_LEFT : VK_RIGHT, false, false, true);
-            return TRUE;
-        case WM_MOUSEWHEEL:
-            onWheel(float(GET_WHEEL_DELTA_WPARAM(w)) / float(WHEEL_DELTA), (GET_KEYSTATE_WPARAM(w) & MK_CONTROL) != 0);
-            return 0;
-        case WM_SYSKEYDOWN:
-            if (w == VK_LEFT || w == VK_RIGHT) { onKey(w, false, false, true); return 0; }
-            break;
-        case WM_KEYDOWN:
-            onKey(w, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, false);
-            return 0;
-        case WM_CHAR:
-            if (!(GetKeyState(VK_CONTROL) < 0 && !(GetKeyState(VK_MENU) < 0))) onChar(wchar_t(w));
-            return 0;
-        case WM_SETCURSOR:
-            if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(nullptr, IDC_ARROW)); return TRUE; }
-            break;
-        case WM_GETMINMAXINFO: {
-            MINMAXINFO* mm = reinterpret_cast<MINMAXINFO*>(l);
-            float s = float(GetDpiForWindow(h)) / 96.0f;
-            mm->ptMinTrackSize.x = LONG(880 * s);
-            mm->ptMinTrackSize.y = LONG(560 * s);
-            return 0;
-        }
-        case WM_CLOSE:
-            saveState();
-            DestroyWindow(h);
-            return 0;
-        case WM_DESTROY:
-            for (HICON& icon : icons_) {
-                if (icon) DestroyIcon(icon);
-                icon = nullptr;
-            }
-            PostQuitMessage(0);
-            return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
-}
-
-static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
-    if (m == WM_NCCREATE) {
-        app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
-        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
-    }
-    return app ? app->wnd(h, m, w, l) : DefWindowProcW(h, m, w, l);
-}
-
-bool App::openWindow(HINSTANCE inst, int show) {
-    WNDCLASSEXW wc{sizeof(wc)};
-    wc.style = CS_DBLCLKS;
-    wc.lpfnWndProc = wndProc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"SkrifWindow";
-    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
-    wc.hIconSm = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
-    RegisterClassExW(&wc);
-    int x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 1560, h = 980;
-    bool maximized = false;
-    std::string saved = user_.get("window", "");
-    long l2, t2, r2, b2;
-    int mx = 0;
-    if (sscanf(saved.c_str(), "%ld,%ld,%ld,%ld,%d", &l2, &t2, &r2, &b2, &mx) == 5 && r2 - l2 > 400 && b2 - t2 > 300) {
-        x = int(l2); y = int(t2); w = int(r2 - l2); h = int(b2 - t2);
-        maximized = mx != 0;
-    } else {
-        UINT dpi = GetDpiForSystem();
-        w = MulDiv(w, dpi, 96);
-        h = MulDiv(h, dpi, 96);
-        RECT wa;
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-        w = std::min(w, int(wa.right - wa.left) - 40);
-        h = std::min(h, int(wa.bottom - wa.top) - 40);
-        x = wa.left + (wa.right - wa.left - w) / 2;
-        y = wa.top + (wa.bottom - wa.top - h) / 2;
-    }
-    hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"Skrif", WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, this);
-    if (!hwnd_) return false;
-    if (!g_.attachWindow(hwnd_)) { MessageBoxW(nullptr, L"Direct3D could not start on this machine.", L"Skrif", MB_ICONERROR); return false; }
-    syncTitleBar();
-    syncIcons();
-    ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : show);
-    QueryPerformanceCounter(&last_);
-    return true;
-}
-
-int App::bench(HINSTANCE inst, const std::wstring& outPath, const std::vector<std::wstring>& commands) {
-    if (!openWindow(inst, SW_SHOWNORMAL)) return 1;
-    LARGE_INTEGER freq;
-    QueryPerformanceFrequency(&freq);
-    auto now = [&] { LARGE_INTEGER t; QueryPerformanceCounter(&t); return double(t.QuadPart) / double(freq.QuadPart); };
-    auto pump = [] { MSG msg; while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); } };
+int App::bench(const std::wstring& outPath, const std::vector<std::wstring>& commands) {
+    auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     struct Run { std::string name; std::vector<double> total, cpu; };
     std::vector<Run> runs;
     auto go = [&](const char* name, int n, const std::function<void(int)>& step) {
@@ -1713,7 +1542,7 @@ int App::bench(HINSTANCE inst, const std::wstring& outPath, const std::vector<st
         r.name = name;
         double prev = now();
         for (int i = 0; i < n; ++i) {
-            pump();
+            host_->pump();
             step(i);
             double t0 = now();
             frame(float(std::clamp(t0 - prev, 0.001, 0.05)));
@@ -1754,7 +1583,7 @@ int App::bench(HINSTANCE inst, const std::wstring& outPath, const std::vector<st
             invalidate();
         });
     }
-    FILE* f = _wfopen(outPath.c_str(), L"wb");
+    FILE* f = openFile(outPath, "wb");
     if (f) {
         for (Run& r : runs) {
             if (r.name == "setup" || r.name == "settle") continue;
@@ -1774,73 +1603,7 @@ int App::bench(HINSTANCE inst, const std::wstring& outPath, const std::vector<st
         fprintf(f, "tiles cached %zu, scale %.1f m per dip, window %.0f x %.0f dip at %.2f\n", map_.tiles.size(), mapScale(), g_.width(), g_.height(), g_.scale());
         fclose(f);
     }
-    DestroyWindow(hwnd_);
-    hwnd_ = nullptr;
-    pump();
     return 0;
 }
 
-int App::run(HINSTANCE inst, int show) {
-    interactive_ = true;
-    if (tradition_ == Tradition::Unset) {
-        openOnboarding(true);
-        onboard_.t.snap(1);
-    }
-    if (!openWindow(inst, show)) return 1;
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-    return 0;
-}
-
-}
-
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
-    using namespace skrif;
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring base = exe;
-    base = base.substr(0, base.find_last_of(L"\\/"));
-    if (GetFileAttributesW((base + L"\\skrif.pack").c_str()) == INVALID_FILE_ATTRIBUTES) {
-        std::wstring up = base.substr(0, base.find_last_of(L"\\/"));
-        if (GetFileAttributesW((up + L"\\skrif.pack").c_str()) != INVALID_FILE_ATTRIBUTES) base = up;
-    }
-    int argc = 0;
-    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    std::wstring shotPath, benchPath;
-    int sw = 1560, sh = 980;
-    float scale = 1.0f;
-    int settle = 150;
-    std::vector<std::wstring> commands;
-    for (int i = 1; i < argc; ++i) {
-        std::wstring a = argv[i];
-        if (a == L"--shot" && i + 1 < argc) shotPath = argv[++i];
-        else if (a == L"--bench" && i + 1 < argc) benchPath = argv[++i];
-        else if (a == L"--size" && i + 1 < argc) swscanf(argv[++i], L"%dx%d", &sw, &sh);
-        else if (a == L"--scale" && i + 1 < argc) scale = float(_wtof(argv[++i]));
-        else if (a == L"--settle" && i + 1 < argc) settle = _wtoi(argv[++i]);
-        else if (a == L"--do" && i + 1 < argc) {
-            std::wstring all = argv[++i];
-            size_t p = 0;
-            while (p <= all.size()) {
-                size_t e = all.find(L';', p);
-                if (e == std::wstring::npos) e = all.size();
-                if (e > p) commands.push_back(all.substr(p, e - p));
-                p = e + 1;
-            }
-        }
-    }
-    auto app = std::make_unique<App>();
-    std::string error;
-    if (!app->init(base, error)) {
-        MessageBoxW(nullptr, widen(error).c_str(), L"Skrif", MB_ICONERROR);
-        return 1;
-    }
-    if (!shotPath.empty()) return app->shot(shotPath, sw, sh, scale, commands, settle) ? 0 : 2;
-    if (!benchPath.empty()) return app->bench(inst, benchPath, commands);
-    return app->run(inst, show);
 }

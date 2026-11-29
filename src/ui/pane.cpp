@@ -48,7 +48,7 @@ std::wstring TextEdit::selection() const {
     return text.substr(size_t(a), size_t(b - a));
 }
 
-bool TextEdit::key(WPARAM vk, bool ctrl, bool shift, Gfx& g, HWND hwnd) {
+bool TextEdit::press(int vk, bool ctrl, bool shift, Gfx& g, Host* host) {
     auto move = [&](int to) {
         caret = std::clamp(to, 0, int(text.size()));
         if (!shift) anchor = caret;
@@ -60,38 +60,35 @@ bool TextEdit::key(WPARAM vk, bool ctrl, bool shift, Gfx& g, HWND hwnd) {
         return i;
     };
     switch (vk) {
-        case VK_LEFT: move(ctrl ? wordStep(-1) : (!shift && hasSelection() ? std::min(caret, anchor) : caret - 1)); return true;
-        case VK_RIGHT: move(ctrl ? wordStep(1) : (!shift && hasSelection() ? std::max(caret, anchor) : caret + 1)); return true;
-        case VK_HOME: {
+        case key::Left: move(ctrl ? wordStep(-1) : (!shift && hasSelection() ? std::min(caret, anchor) : caret - 1)); return true;
+        case key::Right: move(ctrl ? wordStep(1) : (!shift && hasSelection() ? std::max(caret, anchor) : caret + 1)); return true;
+        case key::Home: {
             int i = caret;
             while (i > 0 && text[i - 1] != L'\n') --i;
             move(ctrl ? 0 : i);
             return true;
         }
-        case VK_END: {
+        case key::End: {
             int i = caret;
             while (i < int(text.size()) && text[i] != L'\n') ++i;
             move(ctrl ? int(text.size()) : i);
             return true;
         }
-        case VK_UP:
-        case VK_DOWN: {
+        case key::Up:
+        case key::Down: {
             if (!multiline || !layout) return false;
-            FLOAT x = 0, y = 0;
-            DWRITE_HIT_TEST_METRICS m{};
-            layout->HitTestTextPosition(UINT32(caret), FALSE, &x, &y, &m);
-            float ny = y + (vk == VK_UP ? -m.height * 0.5f : m.height * 1.5f);
+            Caret at = g.caret(layout, uint32_t(caret));
+            float ny = at.y + (vk == key::Up ? -at.h * 0.5f : at.h * 1.5f);
             if (ny < 0) { move(0); return true; }
-            BOOL trailing = FALSE, inside = FALSE;
-            layout->HitTestPoint(x, ny, &trailing, &inside, &m);
-            move(int(m.textPosition) + (trailing ? 1 : 0));
+            TextHit under = g.hit(layout, at.x, ny);
+            move(under.position + (under.trailing ? 1 : 0));
             return true;
         }
-        case VK_BACK:
+        case key::Back:
             if (ctrl && !hasSelection()) anchor = wordStep(-1);
             erase(false);
             return true;
-        case VK_DELETE:
+        case key::Delete:
             if (ctrl && !hasSelection()) anchor = wordStep(1);
             erase(true);
             return true;
@@ -103,14 +100,13 @@ bool TextEdit::key(WPARAM vk, bool ctrl, bool shift, Gfx& g, HWND hwnd) {
         case 'C':
         case 'X':
             if (!ctrl) return false;
-            if (hasSelection()) { setClipboardText(hwnd, selection()); if (vk == 'X') erase(true); }
+            if (hasSelection() && host) { host->setClipboard(selection()); if (vk == 'X') erase(true); }
             return true;
         case 'V':
             if (!ctrl) return false;
-            insert(clipboardText(hwnd));
+            if (host) insert(host->clipboard());
             return true;
     }
-    (void)g;
     return false;
 }
 
@@ -127,28 +123,24 @@ void TextEdit::draw(Gfx& g, float x, float y, const Theme& t, bool focused, doub
     if (!layout) return;
     if (focused && hasSelection()) {
         int a = std::min(caret, anchor), b = std::max(caret, anchor);
-        for (const Rect& r : g.rangeRects(layout.Get(), uint32_t(a), uint32_t(b - a))) g.fill(Rect{x + r.x, y + r.y, r.w, r.h}, t.wash);
+        for (const Rect& r : g.rangeRects(layout, uint32_t(a), uint32_t(b - a))) g.fill(Rect{x + r.x, y + r.y, r.w, r.h}, t.wash);
     }
-    if (!text.empty()) g.text(layout.Get(), x, y, t.ink);
+    if (!text.empty()) g.text(layout, x, y, t.ink);
     if (focused) {
-        FLOAT cx = 0, cy = 0;
-        DWRITE_HIT_TEST_METRICS m{};
-        layout->HitTestTextPosition(UINT32(std::min(caret, int(text.size()))), FALSE, &cx, &cy, &m);
+        Caret at = g.caret(layout, uint32_t(std::min(caret, int(text.size()))));
+        float cx = at.x;
         if (text.empty()) cx = 0;
         float phase = float(std::fmod(time, 1.1));
         float a = phase < 0.55f ? 1.0f : std::max(0.0f, 1.0f - (phase - 0.55f) * 5.0f) + std::max(0.0f, (phase - 0.9f) * 5.0f);
-        g.fill(Rect{x + cx - 0.5f, y + cy + m.height * 0.14f, 1.4f, m.height * 0.72f}, Color{t.rubric.r, t.rubric.g, t.rubric.b, std::min(1.0f, a)});
+        g.fill(Rect{x + cx - 0.5f, y + at.y + at.h * 0.14f, 1.4f, at.h * 0.72f}, Color{t.rubric.r, t.rubric.g, t.rubric.b, std::min(1.0f, a)});
     }
 }
 
 void TextEdit::click(Gfx& g, float x, float y, bool extend) {
     if (!layout) return;
-    BOOL trailing = FALSE, inside = FALSE;
-    DWRITE_HIT_TEST_METRICS m{};
-    layout->HitTestPoint(x, y, &trailing, &inside, &m);
-    caret = std::clamp(int(m.textPosition) + (trailing ? 1 : 0), 0, int(text.size()));
+    TextHit under = g.hit(layout, x, y);
+    caret = std::clamp(under.position + (under.trailing ? 1 : 0), 0, int(text.size()));
     if (!extend) anchor = caret;
-    (void)g;
 }
 
 Block& App::addText(const std::wstring& text, float size, Role role, float leading) {
@@ -374,7 +366,7 @@ void App::buildVerseDoc() {
         s3.nowrap = true;
         iw.gloss = g_.layout(cleanGloss(lib_.str(w.gloss)), s3, 400);
         iw.morph = g_.layout(widen(lib_.str(w.morph)), s2, 400);
-        iw.w = std::max({g_.layoutWidth(iw.word.Get()), g_.layoutWidth(iw.translit.Get()), g_.layoutWidth(iw.gloss.Get()), g_.layoutWidth(iw.morph.Get())}) + 16;
+        iw.w = std::max({g_.layoutWidth(iw.word), g_.layoutWidth(iw.translit), g_.layoutWidth(iw.gloss), g_.layoutWidth(iw.morph)}) + 16;
         iw.h = 84;
         doc_.inter.push_back(std::move(iw));
     }
@@ -830,11 +822,11 @@ void App::layoutDoc() {
                     b.labelLayout = g_.layout(b.label, ls, std::max(10.0f, b.indent - 8));
                 }
                 for (const Block::Tint& t : b.tints) {
-                    g_.tint(b.layout.Get(), t.start, t.len, t.role);
-                    if (t.face != Face::Body) g_.face(b.layout.Get(), t.start, t.len, t.face);
-                    if (t.size > 0) g_.size(b.layout.Get(), t.start, t.len, t.size);
+                    g_.tint(b.layout, t.start, t.len, t.role);
+                    if (t.face != Face::Body) g_.face(b.layout, t.start, t.len, t.face);
+                    if (t.size > 0) g_.size(b.layout, t.start, t.len, t.size);
                 }
-                b.h = g_.layoutHeight(b.layout.Get());
+                b.h = g_.layoutHeight(b.layout);
                 if (b.slot == -2) target = y;
                 break;
             }
@@ -856,7 +848,7 @@ void App::layoutDoc() {
                 es.size = 15.0f;
                 es.leading = 1.5f;
                 noteEdit_.ensure(g_, es, w - 24);
-                b.h = std::max(g_.layoutHeight(noteEdit_.layout.Get()), 15.0f * 1.5f * 3) + 20;
+                b.h = std::max(g_.layoutHeight(noteEdit_.layout), 15.0f * 1.5f * 3) + 20;
                 break;
             }
             default: break;
@@ -880,14 +872,14 @@ void App::drawInterlinear(Block& b, float x, float y) {
         if (hot) g_.fillRound(Rect{wx, wy, iw.w - 4, iw.h}, 3, t.wash);
         float cx = wx + 6;
         float inner = iw.w - 16;
-        auto put = [&](IDWriteTextLayout* l, float dy, const Color& col) {
+        auto put = [&](const Layout& l, float dy, const Color& col) {
             float lw = g_.layoutWidth(l);
             g_.text(l, interRtl_ ? cx + inner - lw : cx, wy + dy, col);
         };
-        put(iw.word.Get(), 2, t.ink);
-        put(iw.translit.Get(), 36, t.faint);
-        put(iw.gloss.Get(), 50, t.soft);
-        put(iw.morph.Get(), 68, withAlpha(t.faint, 0.8f));
+        put(iw.word, 2, t.ink);
+        put(iw.translit, 36, t.faint);
+        put(iw.gloss, 50, t.soft);
+        put(iw.morph, 68, withAlpha(t.faint, 0.8f));
     }
     (void)b;
 }
@@ -984,7 +976,7 @@ void App::drawRowsBlock(Block& b, float x, float y, float w, float clipTop, floa
                 cache[1] = g_.layout(widen(surf), os, 200);
                 std::wstring verse = versePlain(primary() == kOriginal ? lib_.taggedTranslation() : primary(), slot);
                 if (verse.size() == 1 && verse[0] == wchar_t(mark::Joined)) verse.clear();
-                float formW = std::max(96.0f, g_.layoutWidth(cache[1].Get()) + 14);
+                float formW = std::max(96.0f, g_.layoutWidth(cache[1]) + 14);
                 size_t room = size_t(std::max(2.0f, (textW - formW - 4) / 7.3f));
                 if (verse.size() > room) {
                     size_t spc = verse.rfind(L' ', room);
@@ -1014,7 +1006,7 @@ void App::drawRowsBlock(Block& b, float x, float y, float w, float clipTop, floa
                 }
                 cache[1] = g_.layout(left, ls, keyX - textX - 2);
                 cache[2] = g_.layout(key, ts, 600);
-                float kw0 = g_.layoutWidth(cache[2].Get());
+                float kw0 = g_.layoutWidth(cache[2]);
                 size_t maxRight = size_t(std::max(2.0f, (textX + textW - keyX - kw0 - 4) / charW));
                 if (right.size() > maxRight) {
                     size_t spc = right.rfind(L' ', maxRight);
@@ -1025,21 +1017,21 @@ void App::drawRowsBlock(Block& b, float x, float y, float w, float clipTop, floa
         }
         bool hot = paneHoverRow_ == i;
         if (hot) g_.fill(Rect{x - 8, ry, w + 16, b.rowH}, withAlpha(t.wash, 0.7f));
-        g_.text(cache[0].Get(), x, ry + 6, hot ? t.rubric : mix(t.rubric, t.raised, 0.25f));
+        g_.text(cache[0], x, ry + 6, hot ? t.rubric : mix(t.rubric, t.raised, 0.25f));
         if (r.original) {
-            g_.text(cache[1].Get(), textX, ry + 2, t.ink);
-            float fw = std::max(96.0f, g_.layoutWidth(cache[1].Get()) + 14);
+            g_.text(cache[1], textX, ry + 2, t.ink);
+            float fw = std::max(96.0f, g_.layoutWidth(cache[1]) + 14);
             g_.pushClip(Rect{textX + fw, ry, textW - fw, b.rowH});
-            g_.text(cache[2].Get(), textX + fw, ry + 4, t.faint);
+            g_.text(cache[2], textX + fw, ry + 4, t.faint);
             g_.popClip();
         } else {
             g_.pushClip(Rect{textX, ry, keyX - textX, b.rowH});
-            g_.text(cache[1].Get(), textX, ry + 4, t.faint);
+            g_.text(cache[1], textX, ry + 4, t.faint);
             g_.popClip();
-            float kw = g_.layoutWidth(cache[2].Get());
-            g_.text(cache[2].Get(), keyX, ry + 4, t.ink);
+            float kw = g_.layoutWidth(cache[2]);
+            g_.text(cache[2], keyX, ry + 4, t.ink);
             g_.pushClip(Rect{keyX + kw, ry, textX + textW - keyX - kw, b.rowH});
-            g_.text(cache[3].Get(), keyX + kw, ry + 4, t.faint);
+            g_.text(cache[3], keyX + kw, ry + 4, t.faint);
             g_.popClip();
         }
     }
@@ -1062,9 +1054,9 @@ void App::drawPane() {
     for (PaneMode pm : tabs) {
         int i = int(pm);
         auto l = g_.layout(paneTabName(pm), tabS, 200);
-        float tw = g_.layoutWidth(l.Get());
+        float tw = g_.layoutWidth(l);
         bool on = mode_ == pm;
-        g_.text(l.Get(), tx, 22, on ? t.ink : (paneHoverTab_ == i ? t.soft : t.faint));
+        g_.text(l, tx, 22, on ? t.ink : (paneHoverTab_ == i ? t.soft : t.faint));
         if (on) g_.fill(Rect{tx, 44, tw, 1.5f}, t.rubric);
         tx += tw + 22;
     }
@@ -1091,14 +1083,14 @@ void App::drawPane() {
                 if (b.slot == -2) g_.fill(Rect{x - 12, by + 3, 1.5f, b.h - 4}, t.rubric);
                 if (b.labelLayout) {
                     bool hot = paneHoverBlock_ == int(bi) && paneHoverLink_ == -2;
-                    g_.text(b.labelLayout.Get(), x, by, t.rubric);
-                    if (hot) g_.fill(Rect{x, by + b.style.size * b.style.leading - 3.5f, g_.layoutWidth(b.labelLayout.Get()), 1}, t.rubric);
+                    g_.text(b.labelLayout, x, by, t.rubric);
+                    if (hot) g_.fill(Rect{x, by + b.style.size * b.style.leading - 3.5f, g_.layoutWidth(b.labelLayout), 1}, t.rubric);
                 }
                 if (paneHoverBlock_ == int(bi) && paneHoverLink_ >= 0 && paneHoverLink_ < int(b.links.size())) {
                     const Block::Link& lk = b.links[paneHoverLink_];
-                    for (const Rect& q : g_.rangeRects(b.layout.Get(), lk.start, lk.len)) g_.fill(Rect{x + b.indent + q.x, by + q.y + q.h - 3.5f, q.w, 1}, t.rubric);
+                    for (const Rect& q : g_.rangeRects(b.layout, lk.start, lk.len)) g_.fill(Rect{x + b.indent + q.x, by + q.y + q.h - 3.5f, q.w, 1}, t.rubric);
                 }
-                g_.text(b.layout.Get(), x + b.indent, by, g_.role(b.role));
+                g_.text(b.layout, x + b.indent, by, g_.role(b.role));
                 break;
             }
             case Block::Rule: g_.line(x, by + 0.5f, x + w, by + 0.5f, t.rule, 1); break;
@@ -1145,7 +1137,7 @@ Action App::paneHit(float x, float y, bool click) {
         float tx = px;
         for (PaneMode pm : tabs) {
             int i = int(pm);
-            float tw = g_.layoutWidth(g_.layout(paneTabName(pm), tabS, 200).Get());
+            float tw = g_.layoutWidth(g_.layout(paneTabName(pm), tabS, 200));
             if (x >= tx - 8 && x < tx + tw + 12 && y > 10 && y < 50) {
                 paneHoverTab_ = i;
                 Action a;
@@ -1178,7 +1170,7 @@ Action App::paneHit(float x, float y, bool click) {
                 }
                 if (!b.layout || b.links.empty()) return none;
                 bool inside = false;
-                int pos = g_.hitTest(b.layout.Get(), x - px - b.indent, y - by, &inside);
+                int pos = g_.hitTest(b.layout, x - px - b.indent, y - by, &inside);
                 if (!inside) return none;
                 for (size_t li = 0; li < b.links.size(); ++li)
                     if (uint32_t(pos) >= b.links[li].start && uint32_t(pos) < b.links[li].start + b.links[li].len) {
