@@ -264,12 +264,14 @@ const Calendar::Row* Calendar::find(const std::string& key, const std::string& c
     return all ? all : any;
 }
 
-Today Calendar::day(Tradition t, Date date, Lang lang) const {
-    switch (t) {
-        case Tradition::Catholic: return roman(date, lang);
-        case Tradition::Lutheran: return lutheran(date, lang);
-        case Tradition::Continental: return lordsDay(date, lang);
-        case Tradition::Baptist: return spurgeon(date, lang);
+Today Calendar::day(Tradition t, Date date, Lang lang) const { return day(lectionaryFor(t), date, lang); }
+
+Today Calendar::day(Lectionary l, Date date, Lang lang) const {
+    switch (l) {
+        case Lectionary::Roman: return roman(date, lang);
+        case Lectionary::Lutheran: return lutheran(date, lang);
+        case Lectionary::LordsDay: return lordsDay(date, lang);
+        case Lectionary::Spurgeon: return spurgeon(date, lang);
         default: return mcheyne(date, lang);
     }
 }

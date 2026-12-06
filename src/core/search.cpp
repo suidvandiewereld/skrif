@@ -148,22 +148,51 @@ Searcher::Term Searcher::phrase(const std::vector<std::string>& words, int trans
     return acc;
 }
 
-static void finish(const Library& lib, const std::vector<uint32_t>& post, SearchResult& r) {
+static void finish(const Library& lib, const std::vector<uint8_t>& books, const std::vector<uint32_t>& post, SearchResult& r) {
+    int V = lib.canon.verseCount();
+    int total = 0;
     for (size_t i = 0; i < post.size();) {
         uint32_t slot = post[i] >> 8;
+        int ci = int(slot) < V ? lib.canon.chapterOf(int(slot)) : int(slot) - V;
+        int book = lib.canon.bookOfChapter[ci];
+        if (!books.empty() && !books[book]) {
+            while (i < post.size() && (post[i] >> 8) == slot) ++i;
+            continue;
+        }
         r.slots.push_back(slot);
         r.posStart.push_back(uint32_t(r.pos.size()));
         while (i < post.size() && (post[i] >> 8) == slot) {
             uint8_t p = uint8_t(post[i] & 255);
             if (r.pos.size() == r.posStart.back() || r.pos.back() != p) r.pos.push_back(p);
             ++i;
+            ++total;
         }
-        int V = lib.canon.verseCount();
-        int ci = int(slot) < V ? lib.canon.chapterOf(int(slot)) : int(slot) - V;
-        r.perBook[lib.canon.bookOfChapter[ci]]++;
+        r.perBook[book]++;
     }
     r.posStart.push_back(uint32_t(r.pos.size()));
-    r.total = int(post.size());
+    r.total = total;
+}
+
+void keepBooks(const Canon& c, const std::vector<uint8_t>& books, SearchResult& r) {
+    if (books.empty() || r.posStart.empty()) return;
+    int V = c.verseCount();
+    SearchResult out;
+    out.original = r.original;
+    out.translation = r.translation;
+    out.query = r.query;
+    for (int i = 0; i < r.count(); ++i) {
+        int slot = int(r.slots[i]);
+        int ci = slot < V ? c.chapterOf(slot) : slot - V;
+        int book = c.bookOfChapter[ci];
+        if (!books[book]) continue;
+        out.slots.push_back(r.slots[i]);
+        out.posStart.push_back(uint32_t(out.pos.size()));
+        for (uint8_t p : r.positions(i)) out.pos.push_back(p);
+        out.perBook[book]++;
+        out.total += std::max(1, int(r.positions(i).size()));
+    }
+    out.posStart.push_back(uint32_t(out.pos.size()));
+    r = std::move(out);
 }
 
 SearchResult Searcher::lemma(const std::vector<int>& entries, std::string_view label) {
@@ -173,7 +202,7 @@ SearchResult Searcher::lemma(const std::vector<int>& entries, std::string_view l
     std::vector<uint32_t> post;
     for (int e : entries) appendOcc(lib_, e, post);
     std::sort(post.begin(), post.end());
-    finish(lib_, post, r);
+    finish(lib_, books_, post, r);
     return r;
 }
 
@@ -291,7 +320,7 @@ SearchResult Searcher::run(std::string_view query, int translation) {
             return book < scopeA || book > scopeB;
         }), acc.end());
     }
-    finish(lib_, acc, r);
+    finish(lib_, books_, acc, r);
     return r;
 }
 

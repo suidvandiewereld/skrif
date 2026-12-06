@@ -17,6 +17,9 @@ public:
     virtual void chrome(const Theme& theme, bool dark) = 0;
     virtual std::string placement() = 0;
     virtual void pump() = 0;
+    virtual bool ownsTitle() const { return false; }
+    virtual void windowButton(int) {}
+    virtual bool zoomed() const { return false; }
 };
 
 namespace key {
@@ -39,6 +42,7 @@ constexpr int Subtract = 0x6D;
 constexpr int F1 = 0x70;
 constexpr int Plus = 0xBB;
 constexpr int Minus = 0xBD;
+constexpr int Comma = 0xBC;
 }
 
 }

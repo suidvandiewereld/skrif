@@ -3,7 +3,26 @@
 
 namespace skrif {
 
+static bool classicPalette = false;
+
+void setClassicPalette(bool on) { classicPalette = on; }
+
+static Theme classicTheme(bool night) {
+    Theme t;
+    t.paper = night ? rgb(32, 34, 40) : rgb(255, 255, 255);
+    t.raised = night ? rgb(84, 86, 94) : rgb(192, 192, 192);
+    t.ink = night ? rgb(236, 234, 226) : rgb(0, 0, 0);
+    t.soft = night ? rgb(214, 212, 206) : rgb(32, 32, 32);
+    t.faint = night ? rgb(186, 188, 194) : rgb(72, 72, 72);
+    t.rule = night ? rgb(116, 118, 128) : rgb(128, 128, 128);
+    t.rubric = night ? rgb(255, 150, 130) : rgb(128, 0, 0);
+    t.wash = night ? rgb(80, 120, 255, 0.35f) : rgb(0, 0, 128, 0.16f);
+    t.mark = night ? rgb(160, 160, 0, 0.5f) : rgb(255, 255, 0, 0.55f);
+    return t;
+}
+
 Theme lightTheme() {
+    if (classicPalette) return classicTheme(false);
     Theme t;
     t.paper = rgb(246, 242, 234);
     t.raised = rgb(238, 232, 221);
@@ -18,15 +37,16 @@ Theme lightTheme() {
 }
 
 Theme darkTheme() {
+    if (classicPalette) return classicTheme(true);
     Theme t;
-    t.paper = rgb(17, 15, 13);
-    t.raised = rgb(25, 22, 19);
-    t.ink = rgb(229, 221, 208);
-    t.soft = rgb(184, 174, 160);
-    t.faint = rgb(128, 118, 106);
-    t.rule = rgb(48, 42, 36);
-    t.rubric = rgb(204, 78, 62);
-    t.wash = rgb(204, 78, 62, 0.14f);
+    t.paper = rgb(9, 8, 8);
+    t.raised = rgb(18, 16, 15);
+    t.ink = rgb(238, 231, 218);
+    t.soft = rgb(188, 178, 163);
+    t.faint = rgb(124, 114, 102);
+    t.rule = rgb(44, 38, 33);
+    t.rubric = rgb(222, 72, 44);
+    t.wash = rgb(222, 72, 44, 0.16f);
     t.mark = rgb(214, 168, 60, 0.26f);
     return t;
 }

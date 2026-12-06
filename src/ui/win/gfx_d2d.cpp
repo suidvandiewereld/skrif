@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -37,6 +38,10 @@ struct Shape {
 };
 
 namespace {
+
+std::atomic<bool> hardEdges{false};
+
+bool uiFace(bool classic, const TextStyle& s) { return s.face == Face::Ui || (classic && s.face == Face::Body && s.size < 13.0f); }
 
 D2D1_COLOR_F d2(const Color& c) { return D2D1::ColorF(c.r, c.g, c.b, c.a); }
 D2D1_RECT_F d2(const Rect& r) { return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h); }
@@ -129,6 +134,7 @@ public:
             for (int j = 0; j < size_; ++j) memcpy(data + size_t(j) * stride, pixels + size_t(j) * size_, size_t(size_) * 4);
         }
         rt_->BeginDraw();
+        rt_->SetAntialiasMode(hardEdges ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         rt_->SetTransform(d2(world));
         return true;
     }
@@ -196,7 +202,7 @@ struct Gfx::Impl {
     ComPtr<IDWriteFactory5> dwrite_;
     ComPtr<IWICImagingFactory> wic_;
     ComPtr<IDWriteFontCollection1> fonts_;
-    ComPtr<IDWriteFontFallback> fallback_;
+    ComPtr<IDWriteFontFallback> fallback_, plain_;
     ComPtr<ID3D11Device> d3d_;
     ComPtr<ID2D1Device> device_;
     ComPtr<ID2D1DeviceContext> dc_;
@@ -208,6 +214,8 @@ struct Gfx::Impl {
     ComPtr<ID2D1StrokeStyle> round_, dashed_;
     ComPtr<IDWriteRenderingParams3> params_;
     Color roles_[int(Role::Count)];
+    bool classic_ = false, dialog_ = false;
+    int dialogDepth_ = 0;
     std::map<std::wstring, ComPtr<IDWriteTextFormat>> formats_;
     std::vector<D2D1_MATRIX_3X2_F> transforms_;
     HWND hwnd_ = nullptr;
@@ -223,6 +231,14 @@ float Gfx::height() const { return p_->height_; }
 float Gfx::scale() const { return p_->scale_; }
 double Gfx::presentSeconds() const { return p_->present_; }
 void Gfx::setScale(float s) { p_->scale_ = s; }
+void Gfx::dialog(bool on) {
+    p_->dialogDepth_ += on ? 1 : -1;
+    p_->dialog_ = p_->dialogDepth_ > 0;
+}
+void Gfx::classic(bool on) {
+    p_->classic_ = on;
+    hardEdges = on;
+}
 Color Gfx::role(Role r) const { return p_->roles_[int(r)]; }
 
 bool Gfx::init(const std::wstring& fontDir, std::string& error) {
@@ -257,6 +273,12 @@ bool Gfx::init(const std::wstring& fontDir, std::string& error) {
     ComPtr<IDWriteFontFallback> sys;
     if (SUCCEEDED(m.dwrite_->GetSystemFontFallback(&sys))) fb->AddMappings(sys.Get());
     fb->CreateFontFallback(&m.fallback_);
+    ComPtr<IDWriteFontFallbackBuilder> pb;
+    m.dwrite_->CreateFontFallbackBuilder(&pb);
+    pb->AddMapping(greek, 2, hebrewFamily, 1, nullptr, nullptr, nullptr, 1.08f);
+    pb->AddMapping(hebrew, 2, hebrewFamily, 1, nullptr, nullptr, nullptr, 1.12f);
+    if (sys) pb->AddMappings(sys.Get());
+    pb->CreateFontFallback(&m.plain_);
     return true;
 }
 
@@ -345,6 +367,9 @@ bool Gfx::attachOffscreen(int widthDip, int heightDip, float scale) {
 void Gfx::begin(const Color& clear) {
     Impl& m = *p_;
     m.rt_->BeginDraw();
+    m.rt_->SetAntialiasMode(m.classic_ ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    m.rt_->SetTextAntialiasMode(m.classic_ ? D2D1_TEXT_ANTIALIAS_MODE_ALIASED : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    m.rt_->SetTextRenderingParams(m.classic_ ? nullptr : m.params_.Get());
     m.rt_->SetTransform(D2D1::Matrix3x2F::Identity());
     m.transforms_.clear();
     m.rt_->Clear(d2(clear));
@@ -382,14 +407,17 @@ bool Gfx::savePng(const std::wstring& path) {
 
 IDWriteTextFormat* Gfx::Impl::format(const TextStyle& s) {
     wchar_t key[96];
-    swprintf(key, 96, L"%d|%.2f|%.3f|%d%d%d%d", int(s.face), s.size, s.leading, s.rtl, s.center, s.right, s.nowrap);
+    swprintf(key, 96, L"%d|%.2f|%.3f|%d%d%d%d%d", int(s.face), s.size, s.leading, s.rtl, s.center, s.right, s.nowrap, classic_);
     auto it = formats_.find(key);
     if (it != formats_.end()) return it->second.Get();
-    const wchar_t* family = s.face == Face::Greek ? L"EB Garamond" : s.face == Face::Hebrew ? L"Times New Roman" : L"Geist Serif";
-    IDWriteFontCollection* coll = s.face == Face::Hebrew ? nullptr : fonts_.Get();
+    bool ui = uiFace(classic_, s);
+    bool system = s.face == Face::Hebrew || (classic_ && (ui || s.face == Face::Greek));
+    const wchar_t* family = s.face == Face::Greek && !classic_ ? L"EB Garamond" : s.face == Face::Hebrew ? L"Times New Roman" : !classic_ ? L"Geist Serif" : ui ? L"Microsoft Sans Serif" : L"Geist Serif";
+    IDWriteFontCollection* coll = system ? nullptr : fonts_.Get();
+    float em = classic_ ? std::max(1.0f, std::round(s.size * scale_)) / scale_ : s.size;
     ComPtr<IDWriteTextFormat> f;
-    dwrite_->CreateTextFormat(family, coll, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s.size, L"en-us", &f);
-    if (!f) dwrite_->CreateTextFormat(L"Georgia", nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s.size, L"en-us", &f);
+    dwrite_->CreateTextFormat(family, coll, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, em, L"en-us", &f);
+    if (!f) dwrite_->CreateTextFormat(L"Georgia", nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, em, L"en-us", &f);
     float lh = s.size * s.leading;
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lh, lh * 0.5f + s.size * 0.34f);
     f->SetTextAlignment(s.center ? DWRITE_TEXT_ALIGNMENT_CENTER : s.right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -399,13 +427,16 @@ IDWriteTextFormat* Gfx::Impl::format(const TextStyle& s) {
     return f.Get();
 }
 
-Layout Gfx::layout(std::wstring_view text, const TextStyle& style, float maxWidth) {
+Layout Gfx::layout(std::wstring_view text, const TextStyle& requested, float maxWidth) {
     Impl& m = *p_;
+    TextStyle style = requested;
+    if (m.classic_ && m.dialog_ && style.face == Face::Body) style.face = Face::Ui;
     ComPtr<IDWriteTextLayout> l;
-    m.dwrite_->CreateTextLayout(text.data(), UINT32(text.size()), m.format(style), maxWidth > 1 ? maxWidth : 1, 100000.0f, &l);
+    if (m.classic_) m.dwrite_->CreateGdiCompatibleTextLayout(text.data(), UINT32(text.size()), m.format(style), maxWidth > 1 ? maxWidth : 1, 100000.0f, m.scale_, nullptr, FALSE, &l);
+    else m.dwrite_->CreateTextLayout(text.data(), UINT32(text.size()), m.format(style), maxWidth > 1 ? maxWidth : 1, 100000.0f, &l);
     if (!l) return nullptr;
     ComPtr<IDWriteTextLayout2> l2;
-    if (SUCCEEDED(l.As(&l2)) && m.fallback_) l2->SetFontFallback(m.fallback_.Get());
+    if (SUCCEEDED(l.As(&l2)) && m.fallback_) l2->SetFontFallback(m.classic_ ? m.plain_.Get() : m.fallback_.Get());
     auto out = std::make_shared<TextLayout>();
     out->dw = l;
     if (style.tracking != 0) spacing(out, 0, uint32_t(text.size()), style.tracking);
@@ -439,6 +470,11 @@ void Gfx::face(const Layout& layout, uint32_t start, uint32_t length, Face f) {
         p_->dwrite_->GetSystemFontCollection(&sys);
         layout->dw->SetFontCollection(sys.Get(), DWRITE_TEXT_RANGE{start, length});
         layout->dw->SetFontFamilyName(L"Times New Roman", DWRITE_TEXT_RANGE{start, length});
+    } else if (p_->classic_ && (f == Face::Ui || f == Face::Greek)) {
+        ComPtr<IDWriteFontCollection> sys;
+        p_->dwrite_->GetSystemFontCollection(&sys);
+        layout->dw->SetFontCollection(sys.Get(), DWRITE_TEXT_RANGE{start, length});
+        layout->dw->SetFontFamilyName(f == Face::Ui ? L"Microsoft Sans Serif" : L"Times New Roman", DWRITE_TEXT_RANGE{start, length});
     } else {
         layout->dw->SetFontCollection(p_->fonts_.Get(), DWRITE_TEXT_RANGE{start, length});
         layout->dw->SetFontFamilyName(f == Face::Greek ? L"EB Garamond" : L"Geist Serif", DWRITE_TEXT_RANGE{start, length});
@@ -534,6 +570,11 @@ void Gfx::line(float x1, float y1, float x2, float y2, const Color& c, float wid
 
 void Gfx::text(const Layout& layout, float x, float y, const Color& c) {
     if (!layout || c.a <= 0) return;
+    if (p_->classic_) {
+        float k = p_->scale_;
+        p_->rt_->DrawTextLayout(D2D1::Point2F(std::round(x * k) / k, std::round(y * k) / k), layout->dw.Get(), p_->brush(c));
+        return;
+    }
     p_->rt_->DrawTextLayout(D2D1::Point2F(x, y), layout->dw.Get(), p_->brush(c), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
 }
 
@@ -595,7 +636,7 @@ void Gfx::drawBitmap(const Bitmap& b, const Rect& dst, float opacity, const Rect
     else p_->rt_->DrawBitmap(b->bmp.Get(), &d, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src ? &s : nullptr);
 }
 
-void Gfx::aliased(bool on) { p_->rt_->SetAntialiasMode(on ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
+void Gfx::aliased(bool on) { p_->rt_->SetAntialiasMode(on || p_->classic_ ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
 
 Geometry Gfx::geometry(const PathData& path) { return wrap(pathGeometry(p_->d2d_.Get(), path).Get()); }
 
@@ -640,9 +681,9 @@ Bitmap Gfx::sprite(float widthDip, float heightDip, const std::function<void()>&
     D2D1_PIXEL_FORMAT fmt = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
     ComPtr<ID2D1BitmapRenderTarget> brt;
     if (FAILED(m.rt_->CreateCompatibleRenderTarget(&dip, &px, &fmt, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt))) return nullptr;
-    brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    if (m.params_) brt->SetTextRenderingParams(m.params_.Get());
+    brt->SetTextAntialiasMode(m.classic_ ? D2D1_TEXT_ANTIALIAS_MODE_ALIASED : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    brt->SetAntialiasMode(m.classic_ ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (m.params_ && !m.classic_) brt->SetTextRenderingParams(m.params_.Get());
     brt->BeginDraw();
     brt->Clear(D2D1::ColorF(0, 0, 0, 0));
     ComPtr<ID2D1RenderTarget> outer = m.rt_;

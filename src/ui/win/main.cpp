@@ -53,6 +53,7 @@ public:
         if (!hwnd_) return false;
         if (!app_.gfx().attachWindow(hwnd_)) { MessageBoxW(nullptr, L"Direct3D could not start on this machine.", L"Skrif", MB_ICONERROR); return false; }
         app_.attach(this);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         syncIcons();
         ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : show);
         last_ = std::chrono::steady_clock::now();
@@ -67,6 +68,16 @@ public:
     }
 
     void invalidate() override { InvalidateRect(hwnd_, nullptr, FALSE); }
+
+    bool ownsTitle() const override { return true; }
+
+    void windowButton(int i) override {
+        if (i == 0) ShowWindow(hwnd_, SW_MINIMIZE);
+        else if (i == 1) ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+        else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+    }
+
+    bool zoomed() const override { return hwnd_ && IsZoomed(hwnd_); }
 
     std::wstring clipboard() override {
         std::wstring out;
@@ -101,9 +112,7 @@ public:
         BOOL dk = dark;
         DwmSetWindowAttribute(hwnd_, 20, &dk, sizeof(dk));
         auto ref = [](const Color& c) { return COLORREF(RGB(int(c.r * 255 + 0.5f), int(c.g * 255 + 0.5f), int(c.b * 255 + 0.5f))); };
-        COLORREF cap = ref(theme.paper), txt = ref(theme.faint), bord = ref(theme.rule);
-        DwmSetWindowAttribute(hwnd_, 35, &cap, sizeof(cap));
-        DwmSetWindowAttribute(hwnd_, 36, &txt, sizeof(txt));
+        COLORREF bord = ref(theme.rule);
         DwmSetWindowAttribute(hwnd_, 34, &bord, sizeof(bord));
     }
 
@@ -138,6 +147,31 @@ private:
         }
     }
 
+    static int frameThickness(HWND h) {
+        UINT dpi = GetDpiForWindow(h);
+        return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    }
+
+    static bool autoHideBar(HMONITOR monitor, UINT edge) {
+        MONITORINFO mi{sizeof(mi)};
+        if (!GetMonitorInfoW(monitor, &mi)) return false;
+        APPBARDATA bar{sizeof(bar)};
+        bar.uEdge = edge;
+        bar.rc = mi.rcMonitor;
+        return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar) != 0;
+    }
+
+    bool cursorInside(HWND h) const {
+        POINT p;
+        if (!GetCursorPos(&p) || WindowFromPoint(p) != h) return false;
+        RECT rc;
+        GetClientRect(h, &rc);
+        ScreenToClient(h, &p);
+        return PtInRect(&rc, p) != 0;
+    }
+
+    static int frameButton(WPARAM hit) { return hit == HTMINBUTTON ? 1 : hit == HTMAXBUTTON ? 2 : hit == HTCLOSE ? 3 : 0; }
+
     LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         float scale = app_.gfx().scale();
         float x = float(GET_X_LPARAM(l)) / scale, y = float(GET_Y_LPARAM(l)) / scale;
@@ -154,6 +188,73 @@ private:
                 return 0;
             }
             case WM_ERASEBKGND: return 1;
+            case WM_NCCALCSIZE: {
+                if (!w) break;
+                RECT& r = reinterpret_cast<NCCALCSIZE_PARAMS*>(l)->rgrc[0];
+                LONG top = r.top;
+                LRESULT result = DefWindowProcW(h, m, w, l);
+                if (result) return result;
+                r.top = top;
+                if (IsZoomed(h)) {
+                    r.top += frameThickness(h);
+                    HMONITOR monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                    if (autoHideBar(monitor, ABE_TOP)) r.top += 2;
+                    if (autoHideBar(monitor, ABE_BOTTOM)) r.bottom -= 2;
+                    if (autoHideBar(monitor, ABE_LEFT)) r.left += 2;
+                    if (autoHideBar(monitor, ABE_RIGHT)) r.right -= 2;
+                }
+                return 0;
+            }
+            case WM_NCHITTEST: {
+                LRESULT side = DefWindowProcW(h, m, w, l);
+                if (side != HTCLIENT) return side;
+                POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                ScreenToClient(h, &p);
+                if (!IsZoomed(h)) {
+                    RECT rc;
+                    GetClientRect(h, &rc);
+                    int edge = frameThickness(h);
+                    if (p.y < edge) return p.x < 2 * edge ? HTTOPLEFT : p.x >= rc.right - 2 * edge ? HTTOPRIGHT : HTTOP;
+                }
+                switch (app_.frameHit(float(p.x) / scale, float(p.y) / scale)) {
+                    case 1: return HTCAPTION;
+                    case 2: return HTMINBUTTON;
+                    case 3: return HTMAXBUTTON;
+                    case 4: return HTCLOSE;
+                }
+                return HTCLIENT;
+            }
+            case WM_NCMOUSEMOVE:
+                if (w == HTCAPTION || frameButton(w)) {
+                    POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                    ScreenToClient(h, &p);
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, h, 0};
+                    TrackMouseEvent(&tme);
+                    app_.pointerMove(float(p.x) / scale, float(p.y) / scale);
+                    if (frameButton(w)) return 0;
+                }
+                break;
+            case WM_NCMOUSELEAVE:
+                if (!cursorInside(h)) app_.pointerLeave();
+                break;
+            case WM_NCLBUTTONDOWN:
+            case WM_NCLBUTTONDBLCLK:
+                if (frameButton(w)) {
+                    app_.framePress(frameButton(w));
+                    return 0;
+                }
+                break;
+            case WM_NCLBUTTONUP:
+                if (frameButton(w)) {
+                    bool same = app_.framePressed() == frameButton(w);
+                    app_.framePress(0);
+                    if (same) windowButton(frameButton(w) - 1);
+                    return 0;
+                }
+                break;
+            case WM_ACTIVATE:
+                app_.windowActive(LOWORD(w) != WA_INACTIVE);
+                break;
             case WM_PAINT: {
                 auto now = std::chrono::steady_clock::now();
                 float dt = std::chrono::duration<float>(now - last_).count();
@@ -170,7 +271,7 @@ private:
                 return 0;
             }
             case WM_MOUSELEAVE:
-                app_.pointerLeave();
+                if (!cursorInside(h)) app_.pointerLeave();
                 return 0;
             case WM_LBUTTONDOWN:
             case WM_LBUTTONDBLCLK:
@@ -195,6 +296,9 @@ private:
             case WM_CHAR:
                 if (!(GetKeyState(VK_CONTROL) < 0 && !(GetKeyState(VK_MENU) < 0))) app_.onChar(wchar_t(w));
                 return 0;
+            case WM_SETTINGCHANGE:
+                if (l && lstrcmpW(reinterpret_cast<LPCWSTR>(l), L"ImmersiveColorSet") == 0) app_.systemThemeChanged();
+                break;
             case WM_SETCURSOR:
                 if (LOWORD(l) == HTCLIENT) { SetCursor(LoadCursor(nullptr, IDC_ARROW)); return TRUE; }
                 break;

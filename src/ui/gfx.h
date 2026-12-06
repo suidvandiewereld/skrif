@@ -23,11 +23,12 @@ struct Theme {
     Color paper, raised, ink, soft, faint, rule, rubric, wash, mark;
 };
 
+void setClassicPalette(bool on);
 Theme lightTheme();
 Theme darkTheme();
 Theme mixTheme(const Theme& a, const Theme& b, float t);
 
-enum class Face { Body, Greek, Hebrew };
+enum class Face { Body, Greek, Hebrew, Ui };
 enum class Role { Ink, Soft, Dim, Faint, Rubric, Count };
 
 struct TextStyle {
@@ -118,6 +119,8 @@ public:
     float scale() const;
     double presentSeconds() const;
     void setScale(float s);
+    void classic(bool on);
+    void dialog(bool on);
 
     Layout layout(std::wstring_view text, const TextStyle& style, float maxWidth);
     void tint(const Layout& layout, uint32_t start, uint32_t length, Role role);

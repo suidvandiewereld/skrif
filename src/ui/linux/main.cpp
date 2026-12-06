@@ -47,6 +47,7 @@ int virtualKey(SDL_Keycode k) {
         case SDLK_PLUS:
         case SDLK_EQUALS: return key::Plus;
         case SDLK_MINUS: return key::Minus;
+        case SDLK_COMMA: return key::Comma;
         default: return 0;
     }
 }

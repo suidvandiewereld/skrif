@@ -43,6 +43,16 @@ const Choice kChoices[] = {
      {"325, the Council of Nicaea", "325, die Konsilie van Nicea"}},
 };
 
+}
+
+const char* churchStandards(Tradition t, Lang lang) {
+    for (const Choice& c : kChoices)
+        if (c.t == t) return c.standards[lang == Lang::Afrikaans ? 1 : 0];
+    return "";
+}
+
+namespace {
+
 struct Effect {
     const char* label[2];
     const char* text[2];
@@ -68,7 +78,7 @@ std::vector<Effect> effectsOf(Tradition t) {
             };
         case Tradition::Continental:
             return {
-                {{"Books", "Boeke"}, {"The sixty-six books stand in their usual order, and the Apocrypha follow Revelation as an appendix, as the Statenvertaling printed them.", "Die ses-en-sestig boeke staan in hulle gewone orde, en die Apokriewe volg n\xC3\xA1 Openbaring as 'n aanhangsel, soos die Statevertaling hulle gedruk het."}},
+                {{"Books", "Boeke"}, {"The sixty-six books stand in their usual order. The Apocrypha stay off the shelf, as the Belgic Confession, article 6, sets them apart from Holy Scripture.", "Die ses-en-sestig boeke staan in hulle gewone orde. Die Apokriewe bly van die rak af, soos die Nederlandse Geloofsbelydenis, artikel 6, hulle van die Heilige Skrif onderskei."}},
                 {{"Confessions", "Belydenisse"}, {"The Belgic Confession, the Heidelberg Catechism and the Canons of Dort stand first in the margin, after the creeds of the early church.", "Die Nederlandse Geloofsbelydenis, die Heidelbergse Kategismus en die Dordtse Leerre\xC3\xABls staan eerste in die kantlyn, n\xC3\xA1 die belydenisse van die vro\xC3\xAB kerk."}},
                 reformedReading,
                 {{"Today", "Vandag"}, {"Today opens on the Lord's Day of the Heidelberg Catechism for the week, and marks the feast days of the Church Order of Dort.", "Vandag open by die Sondag van die Heidelbergse Kategismus vir die week, en merk die feesdae van die Dordtse Kerkorde."}},
@@ -124,7 +134,10 @@ Color liturgical(Colour c, const Theme& t) {
 }
 
 void App::rebuildShelf() {
-    shelf_ = shelfFor(tradition_);
+    shelf_ = shelfFor(prefs_.apocrypha, prefs_.lutherNT);
+    shelfMask_.assign(kBooks, 0);
+    for (int b : shelf_.books) shelfMask_[b] = 1;
+    if (searcher_) searcher_->limit(shelfMask_);
     const Canon& c = lib_.canon;
     chapterPos_.assign(c.chapterCount(), -1);
     posChapter_.clear();
@@ -163,18 +176,20 @@ void App::setTradition(Tradition t) {
     bool first = tradition_ == Tradition::Unset;
     tradition_ = t;
     user_.set("tradition", traditionKey(t));
-    rebuildShelf();
+    churchDefaults(t);
+    savePrefs();
+    applyShelf();
+    int dra = lib_.findTranslation("DRA");
     if (t == Tradition::Catholic && first) {
-        int dra = lib_.findTranslation("DRA");
         if (dra >= 0 && std::find(columns_.begin(), columns_.end(), dra) == columns_.end() && columns_.size() < 4) columns_.push_back(dra);
+    } else if (t != Tradition::Catholic && t != Tradition::Other && dra >= 0 && columns_.size() > 1) {
+        auto it = std::find(columns_.begin() + 1, columns_.end(), dra);
+        if (it != columns_.end()) columns_.erase(it);
     }
     applyNumbering();
-    builtZoom_ = 0;
-    docDirty_ = true;
-    suggestedFor_ = L"\x01";
+    refreshReader();
     openReadings_.clear();
     user_.save();
-    invalidate();
 }
 
 int App::confRank(uint32_t doc) const {
@@ -184,9 +199,18 @@ int App::confRank(uint32_t doc) const {
     return (f & familyOf(tradition_)) ? 0 : 2;
 }
 
+bool App::confShown(uint32_t doc) const {
+    uint32_t f = lib_.docs[doc].family;
+    if (f == family::All || prefs_.confs == ConfScope::Every) return true;
+    if (prefs_.confs == ConfScope::Reformed) return (f & (family::Continental | family::Presbyterian | family::Baptist)) != 0;
+    return tradition_ != Tradition::Unset && (f & familyOf(tradition_)) != 0;
+}
+
 std::vector<uint32_t> App::orderedCiting(int vid) const {
     Arr<uint32_t> cites = lib_.citing(vid);
-    std::vector<uint32_t> out(cites.begin(), cites.end());
+    std::vector<uint32_t> out;
+    for (uint32_t si : cites)
+        if (confShown(lib_.secs[si].doc)) out.push_back(si);
     std::stable_sort(out.begin(), out.end(), [&](uint32_t a, uint32_t b) { return confRank(lib_.secs[a].doc) < confRank(lib_.secs[b].doc); });
     return out;
 }
@@ -229,7 +253,7 @@ static int findCitation(const Library& lib, const std::string& cite) {
 
 void App::addReading(const Locus& l, const Reading& r, bool primary, int locus) {
     std::string key = std::to_string(locus) + ":" + r.key;
-    bool open = primary || openReadings_.count(key) || tradition_ == Tradition::Unset || tradition_ == Tradition::Other;
+    bool open = primary || openReadings_.count(key) || prefs_.disputes == Disputes::Open;
     std::wstring name = widen(readingName(r.key, lang_));
     std::wstring head = primary ? name : name + (open ? L"" : L"   " + trw("show", "wys"));
     Block& hb = addText(head, primary ? 13.5f : 14.0f, primary ? Role::Rubric : Role::Soft);
@@ -296,7 +320,8 @@ void App::addReadingsBlock(int vid) {
         addSpace(10);
         const Reading* mine = primaryReading(l, tradition_);
         if (mine) addReading(l, *mine, true, li);
-        for (const Reading* r : otherReadings(l, tradition_)) addReading(l, *r, false, li);
+        if (!mine || prefs_.disputes != Disputes::Hidden)
+            for (const Reading* r : otherReadings(l, tradition_)) addReading(l, *r, false, li);
         addSpace(6);
     }
 }
@@ -305,8 +330,11 @@ void App::buildReadingsDoc() {
     if (readingLocus_ < 0 || readingLocus_ >= readings_.count()) {
         addText(trw("Disputed passages", "Betwiste gedeeltes"), 23, Role::Ink, 1.25f);
         addSpace(6);
-        std::wstring who = tradition_ == Tradition::Unset || tradition_ == Tradition::Other ? trw("Every reading opens side by side.", "Elke lesing open langs mekaar.")
-                                                                                            : trw("Readings of ", "Lesings van die ") + widen(traditionName(tradition_, lang_)) + trw(" come first.", " kerk kom eerste.");
+        bool mineFirst = tradition_ != Tradition::Unset && tradition_ != Tradition::Other;
+        std::wstring church = mineFirst ? widen(traditionName(tradition_, lang_)) : std::wstring();
+        std::wstring who = !mineFirst ? trw("Every reading opens side by side.", "Elke lesing open langs mekaar.")
+                         : prefs_.disputes == Disputes::Hidden ? trw("Only readings of the ", "Net lesings van die ") + church + trw(" church show.", " kerk wys.")
+                                                                : trw("Readings of ", "Lesings van die ") + church + trw(" come first.", " kerk kom eerste.");
         addText(who, 13.5f, Role::Faint);
         addSpace(18);
         ShiftGuard guard(lib_.canon);
@@ -385,7 +413,8 @@ void App::buildReadingsDoc() {
     }
     const Reading* mine = primaryReading(l, tradition_);
     if (mine) addReading(l, *mine, true, readingLocus_);
-    for (const Reading* r : otherReadings(l, tradition_)) addReading(l, *r, false, readingLocus_);
+    if (!mine || prefs_.disputes != Disputes::Hidden)
+        for (const Reading* r : otherReadings(l, tradition_)) addReading(l, *r, false, readingLocus_);
     addSpace(40);
 }
 
@@ -398,8 +427,7 @@ Date App::today() const {
 void App::buildTodayDoc() {
     bool af = lang_ == Lang::Afrikaans;
     Date d = today();
-    Tradition t = tradition_ == Tradition::Unset ? Tradition::Other : tradition_;
-    Today td = calendar_.day(t, d, lang_);
+    Today td = calendar_.day(prefs_.lectionary, d, lang_);
     {
         static const char* const days[2][7] = {{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}, {"Sondag", "Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrydag", "Saterdag"}};
         static const char* const months[2][13] = {{"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
@@ -470,7 +498,7 @@ void App::buildTodayDoc() {
         }
         rb.text = text;
         addSpace(6);
-        bool whole = t == Tradition::Catholic || t == Tradition::Lutheran;
+        bool whole = prefs_.lectionary == Lectionary::Roman || prefs_.lectionary == Lectionary::Lutheran;
         if (whole) passage(p.spans, 14);
         addSpace(14);
     }

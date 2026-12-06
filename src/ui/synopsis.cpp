@@ -64,8 +64,9 @@ void App::layoutSynopsis() {
     const Canon& c = lib_.canon;
     const ParallelSection& s = parallels_.section(syn_.section);
     float W = g_.width();
-    float paneFull = std::clamp(W * 0.36f, 440.0f, 560.0f);
-    float viewW = W - kSynRail - (paneOpen_ ? paneFull : 0.0f);
+    float paneFull = prefs_.classic ? paneWidth() : std::clamp(W * 0.36f, 440.0f, 560.0f);
+    float left = prefs_.classic ? geo_.reader.x : kSynRail;
+    float viewW = W - left - (paneOpen_ ? paneFull : 0.0f);
     int n = std::max(1, int(syn_.cols.size()));
     float gap = n > 1 ? 36.0f : 0.0f;
     float avail = viewW - 2 * kSynPad;
@@ -76,7 +77,7 @@ void App::layoutSynopsis() {
     syn_.colW = colW;
     syn_.gap = gap;
     syn_.total = total;
-    float x0 = std::floor(kSynRail + (viewW - total) * 0.5f);
+    float x0 = std::floor(left + (viewW - total) * 0.5f);
     if (!syn_.originSet) { syn_.originX.snap(x0); syn_.originSet = true; }
     syn_.originX.target = x0;
     syn_.fontSize = std::round(std::clamp(colW / 20.0f, 13.5f, zoom_ * 0.9f) * 2.0f) / 2.0f;
@@ -283,8 +284,9 @@ void App::drawSynopsis(float alpha) {
     if (!syn_.original && syn_.translation != primary()) syn_.dirty = true;
     if (syn_.dirty) buildSynopsis();
     float W = g_.width();
-    float paneFull = std::clamp(W * 0.36f, 440.0f, 560.0f);
-    float viewW = W - kSynRail - (paneOpen_ ? paneFull : 0.0f);
+    float paneFull = prefs_.classic ? paneWidth() : std::clamp(W * 0.36f, 440.0f, 560.0f);
+    float left = prefs_.classic ? geo_.reader.x : kSynRail;
+    float viewW = W - left - (paneOpen_ ? paneFull : 0.0f);
     if (std::fabs(viewW - syn_.builtW) > 0.5f || syn_.builtZoom != zoom_) layoutSynopsis();
     const Theme& t = theme_;
     Rect area = geo_.reader;
@@ -557,9 +559,7 @@ void App::addParallelBlock(int vid) {
     for (int s : parallels_.containing(vid))
         if (parallels_.section(s).filled() >= 2) found.push_back(s);
     if (found.empty()) return;
-    addSpace(22);
-    addText(trw("Parallel passages", "Parallelle gedeeltes"), 12.5f, Role::Rubric).style.tracking = 0.6f;
-    addSpace(8);
+    addSection(trw("Parallel passages", "Parallelle gedeeltes"));
     Ref here = c.ref(vid);
     for (int s : found) {
         const ParallelSection& sec = parallels_.section(s);

@@ -18,6 +18,8 @@ struct SearchResult {
     int find(uint32_t slot) const;
 };
 
+void keepBooks(const Canon& c, const std::vector<uint8_t>& books, SearchResult& r);
+
 class Searcher {
 public:
     explicit Searcher(const Library& lib) : lib_(lib) {}
@@ -25,6 +27,7 @@ public:
     std::vector<int> lexByLemma(std::string_view folded);
     std::vector<int> lexByText(std::string_view folded, int limit);
     SearchResult lemma(const std::vector<int>& entries, std::string_view label);
+    void limit(std::vector<uint8_t> books) { books_ = std::move(books); }
 
 private:
     struct Term {
@@ -35,6 +38,7 @@ private:
     Term phrase(const std::vector<std::string>& words, int translation);
     void prepare();
     const Library& lib_;
+    std::vector<uint8_t> books_;
     std::multimap<std::string, int> lemmaMap_;
     bool prepared_ = false;
 };

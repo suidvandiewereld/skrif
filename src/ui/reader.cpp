@@ -71,13 +71,14 @@ Marked decodeMarked(std::string_view s, bool wantMap) {
 static const float kTopH = 56, kRailW = 88, kGutterW = 44, kMarginW = 176, kMarginGap = 30, kSidePad = 36;
 
 void App::computeGeo() {
+    if (prefs_.classic) { computeRetroGeo(); return; }
     float W = g_.width(), H = g_.height();
     float paneFull = std::clamp(W * 0.36f, 440.0f, 560.0f);
     float paneNow = paneFull * paneT_.v;
     float paneTarget = paneOpen_ ? paneFull : 0.0f;
     geo_.rail = Rect{0, 0, kRailW, H};
-    geo_.pane = Rect{W - paneNow, 0, paneFull, H};
-    geo_.top = Rect{kRailW, 0, W - kRailW - paneNow, kTopH};
+    geo_.pane = Rect{W - paneNow, kTopH, paneFull, H - kTopH};
+    geo_.top = Rect{kRailW, 0, W - kRailW, kTopH};
     geo_.reader = Rect{kRailW, kTopH, W - kRailW - paneNow, H - kTopH};
     float readerTargetW = W - kRailW - paneTarget;
     int ncol = std::max(1, int(columns_.size()));
@@ -146,7 +147,7 @@ void App::buildRow(Row& row, int ci, int slot) {
     row.textH = 0;
     TextStyle st;
     st.size = isTitle ? zoom_ * 0.88f : zoom_;
-    st.leading = 1.5f;
+    st.leading = prefs_.classic ? 1.4f : 1.5f;
     int tagged = lib_.taggedTranslation();
     for (int src : columns_) {
         Cell cell;
@@ -172,7 +173,7 @@ void App::buildRow(Row& row, int ci, int slot) {
             TextStyle os = st;
             os.rtl = ot;
             os.size = st.size * (ot ? 1.13f : 1.0f);
-            os.leading = ot ? 1.55f : 1.55f;
+            os.leading = prefs_.classic && !ot ? 1.4f : 1.55f;
             cell.rtl = ot;
             cell.layout = g_.layout(text, os, geo_.colW);
             if (isTitle) g_.tint(cell.layout, 0, uint32_t(text.size()), Role::Soft);
@@ -182,13 +183,13 @@ void App::buildRow(Row& row, int ci, int slot) {
             if (!m.joined && !m.text.empty()) {
                 uint32_t off = 0;
                 std::wstring text;
-                if (m.para && !isTitle) { text = L"¶ "; off = 2; }
+                if (m.para && !isTitle && prefs_.pilcrow) { text = L"¶ "; off = 2; }
                 text += m.text;
                 cell.layout = g_.layout(text, st, geo_.colW);
                 if (isTitle) g_.tint(cell.layout, 0, uint32_t(text.size()), Role::Soft);
                 if (off) g_.tint(cell.layout, 0, 1, Role::Rubric);
                 for (const Marked::Run& r : m.runs) {
-                    if (r.kind == mark::AddOn) g_.tint(cell.layout, r.start + off, r.len, Role::Dim);
+                    if (r.kind == mark::AddOn && prefs_.dimSupplied) g_.tint(cell.layout, r.start + off, r.len, Role::Dim);
                     else if (r.kind == mark::RedOn && redLetter_) g_.tint(cell.layout, r.start + off, r.len, Role::Rubric);
                 }
                 Arr<TagSpan> spans = (src == tagged && !isTitle) ? lib_.tags(slot) : Arr<TagSpan>{};
@@ -209,7 +210,7 @@ void App::buildRow(Row& row, int ci, int slot) {
                 });
                 if (src == primary()) {
                     row.para = m.para;
-                    if (!m.head.empty()) row.head = m.head;
+                    if (!m.head.empty() && prefs_.headings) row.head = m.head;
                 }
             }
         }
@@ -226,8 +227,8 @@ void App::buildRow(Row& row, int ci, int slot) {
             num += std::to_wstring(c.shown(ci, r.verse + k));
         }
         TextStyle ns;
-        ns.size = zoom_ * 0.62f;
-        ns.leading = zoom_ * 1.5f / ns.size;
+        ns.size = zoom_ * (prefs_.classic ? 0.7f : 0.62f);
+        ns.leading = zoom_ * (prefs_.classic ? 1.4f : 1.5f) / ns.size;
         ns.right = true;
         ns.nowrap = true;
         row.number = g_.layout(num, ns, kGutterW - 14);
@@ -237,6 +238,8 @@ void App::buildRow(Row& row, int ci, int slot) {
     if (!isTitle) {
         Ref r = c.ref(slot);
         for (const XRef& x : lib_.xrefs(slot)) {
+            if (!prefs_.xrefs) break;
+            if (!spanShelved(Span{x.a, x.b})) continue;
             MarginItem it;
             it.target = Span{x.a, x.b};
             it.label = widen(formatSpanShort(c, it.target, r.book, r.chapter, lang_));
@@ -246,7 +249,8 @@ void App::buildRow(Row& row, int ci, int slot) {
             row.left.push_back(std::move(it));
             if (row.left.size() >= 40) break;
         }
-        for (const Commandment& cm : commandmentsAt(c, slot, decalogueFor(tradition_))) {
+        for (const Commandment& cm : commandmentsAt(c, slot, prefs_.decalogue)) {
+            if (!prefs_.commandments) break;
             MarginItem it;
             it.label = trw("Commandment ", "Gebod ") + widen(cm.label);
             int si = catechismOn(cm.number);
@@ -254,6 +258,7 @@ void App::buildRow(Row& row, int ci, int slot) {
             row.right.push_back(std::move(it));
         }
         for (int li : readings_.at(slot)) {
+            if (!prefs_.disputed) break;
             const Locus& l = readings_.locus(li);
             bool starts = false;
             for (const Span& sp : l.refs) starts = starts || sp.a == slot;
@@ -265,6 +270,7 @@ void App::buildRow(Row& row, int ci, int slot) {
             row.right.push_back(std::move(it));
         }
         for (int ps : parallels_.containing(slot)) {
+            if (!prefs_.parallels) break;
             const ParallelSection& sec = parallels_.section(ps);
             if (sec.filled() < 2) continue;
             bool starts = false;
@@ -288,7 +294,7 @@ void App::buildRow(Row& row, int ci, int slot) {
             it.act.a = ps;
             row.right.push_back(std::move(it));
         }
-        if (user_.hasNote(slot)) {
+        if (prefs_.notes && user_.hasNote(slot)) {
             MarginItem it;
             std::string n = user_.note(slot);
             size_t nl = n.find('\n');
@@ -300,7 +306,22 @@ void App::buildRow(Row& row, int ci, int slot) {
             it.act.b = slot;
             row.right.push_back(std::move(it));
         }
+        if (prefs_.notes && notebook_.cited(slot)) {
+            int lastNote = -1;
+            for (const Cite* c : notebook_.citing(slot)) {
+                if (c->note == lastNote) continue;
+                lastNote = c->note;
+                MarginItem it;
+                std::wstring w = notebook_.note(c->note).title();
+                if (w.size() > 26) w = w.substr(0, 25) + L"…";
+                it.label = w;
+                it.act.kind = Action::Command;
+                it.act.s = "note:" + std::to_string(c->note) + ":" + std::to_string(c->line);
+                row.right.push_back(std::move(it));
+            }
+        }
         for (uint32_t si : orderedCiting(slot)) {
+            if (!prefs_.confessions) break;
             const ConfSection& s = lib_.secs[si];
             MarginItem it;
             it.label = widen(std::string(lib_.str(lib_.docs[s.doc].code)) + " " + lib_.str(s.label));
@@ -357,7 +378,7 @@ ChapterBlock App::buildChapter(int ci) {
     std::wstring title = widen(name);
     if (c.chaptersIn[cr.book] > 1) title += L" " + std::to_wstring(cr.chapter);
     uint32_t vulgateAt = 0, vulgateLen = 0;
-    if (cr.book == 18 && vulgatePsalms(tradition_)) {
+    if (cr.book == 18 && prefs_.vulgate) {
         std::string v = vulgatePsalm(cr.chapter);
         if (v != std::to_string(cr.chapter)) {
             vulgateAt = uint32_t(title.size());
@@ -366,22 +387,44 @@ ChapterBlock App::buildChapter(int ci) {
         }
     }
     TextStyle hs;
-    hs.size = zoom_ * 1.9f;
+    hs.size = zoom_ * (prefs_.classic ? 1.25f : 1.9f);
     hs.leading = 1.15f;
+    uint32_t nameLen = 0;
+    if (!prefs_.classic) {
+        std::wstring book = upper(widen(name));
+        nameLen = uint32_t(book.size());
+        title = book;
+        vulgateLen = 0;
+        hs.size = zoom_ * 0.8f;
+        hs.leading = 2.0f;
+    }
+    float above = zoom_ * (prefs_.classic ? 0.7f : 3.4f);
     float fullW = geo_.ncol * geo_.colW + (geo_.ncol - 1) * geo_.colGap;
     b.heading = g_.layout(title, hs, fullW);
+    if (nameLen) {
+        g_.spacing(b.heading, 0, nameLen, zoom_ * 0.32f);
+        g_.tint(b.heading, 0, nameLen, Role::Rubric);
+        if (c.chaptersIn[cr.book] > 1) {
+            TextStyle big;
+            big.size = zoom_ * 5.6f;
+            big.leading = 1.0f;
+            big.nowrap = true;
+            b.numeral = g_.layout(std::to_wstring(cr.chapter), big, fullW);
+        } else g_.size(b.heading, 0, nameLen, zoom_ * 1.8f);
+    }
     if (vulgateLen) {
         g_.tint(b.heading, vulgateAt, vulgateLen, Role::Faint);
         g_.size(b.heading, vulgateAt, vulgateLen, hs.size * 0.62f);
     }
-    b.headH = zoom_ * 3.4f + g_.layoutHeight(b.heading) + zoom_ * 1.5f;
-    if (cr.chapter == 1 && intros_.book(cr.book).present) {
+    float headingH = g_.layoutHeight(b.heading) + (b.numeral ? zoom_ * 5.8f : 0.0f);
+    b.headH = above + headingH + zoom_ * (prefs_.classic ? 1.0f : 1.5f);
+    if (cr.chapter == 1 && intros_.book(cr.book).present && prefs_.bookTheme) {
         TextStyle ts;
         ts.size = zoom_ * 0.86f;
         ts.leading = 1.5f;
         b.bookLine = g_.layout(widen(intros_.book(cr.book).theme), ts, fullW);
         b.bookLineH = g_.layoutHeight(b.bookLine);
-        b.bookLineY = zoom_ * 3.4f + g_.layoutHeight(b.heading) + zoom_ * 1.25f;
+        b.bookLineY = above + headingH + zoom_ * (prefs_.classic ? 1.0f : 1.25f);
         b.headH = b.bookLineY + b.bookLineH + zoom_ * 0.9f;
     }
     int V = c.verseCount();
@@ -630,13 +673,40 @@ void App::drawRow(ChapterBlock& b, Row& r, float top) {
     }
     bool focused = r.vid >= 0 && focus_ >= 0 && r.vid + r.span - 1 >= focus_ && r.vid <= focusEnd_;
     if (r.vid >= 0 && user_.marked(r.vid)) g_.fill(Rect{geo_.textX - 8, y - 2, fullW + 16, r.textH + 4}, t.mark);
-    if (r.open.v > 0.01f) g_.fill(Rect{geo_.gutterX + kGutterW - 9, y + 3, 1.5f, (r.h - zoom_ * 0.42f - 6) * std::min(1.0f, r.open.v * 1.2f)}, withAlpha(t.rubric, r.open.v));
+    bool night = themeMix_.v > 0.5f;
+    if (prefs_.classic && r.open.v > 0.5f) {
+        Rect sel{std::round(geo_.gutterX), std::round(y - 3), std::round(geo_.textX + fullW + 6 - geo_.gutterX), std::round(r.textH + 6)};
+        g_.fill(sel, night ? rgb(52, 62, 100) : rgb(214, 224, 244));
+        for (float x = sel.x; x < sel.r(); x += 2) {
+            g_.fill(Rect{x, sel.y, 1, 1}, t.ink);
+            g_.fill(Rect{x, sel.b() - 1, 1, 1}, t.ink);
+        }
+        for (float v = sel.y; v < sel.b(); v += 2) {
+            g_.fill(Rect{sel.x, v, 1, 1}, t.ink);
+            g_.fill(Rect{sel.r() - 1, v, 1, 1}, t.ink);
+        }
+    }
+    if (!prefs_.classic && r.open.v > 0.01f) {
+        float h = (r.textH - 4) * std::min(1.0f, r.open.v * 1.15f), x0 = geo_.gutterX + kGutterW - 12;
+        PathData blade;
+        blade.begin(x0, y + 2, true);
+        blade.line(x0 + 4, y + 7);
+        blade.line(x0 + 4, y + 2 + h);
+        blade.line(x0, y + 2 + h);
+        blade.end(true);
+        g_.fillGeometry(g_.geometry(blade), withAlpha(t.rubric, r.open.v));
+    }
+    float lit = prefs_.classic || focused ? 1.0f : 1.0f - 0.58f * std::clamp(focusMix_.v, 0.0f, 1.0f);
     if (r.number) {
-        float numSize = zoom_ * 0.62f;
+        float numSize = zoom_ * (prefs_.classic ? 0.7f : 0.62f);
         float numLead = bodyLead;
         float dy = (bodyLead * 0.5f + zoom_ * 0.34f) - (numLead * 0.5f + numSize * 0.34f);
         bool hot = hover_.slot == r.slot && hover_.number;
-        g_.text(r.number, geo_.gutterX, y + dy, (focused || hot) ? t.rubric : mix(t.rubric, t.paper, 0.18f));
+        g_.text(r.number, geo_.gutterX, y + dy, (focused || hot || prefs_.classic) ? t.rubric : mix(t.rubric, t.paper, 0.18f));
+    }
+    if (prefs_.classic && !focused) {
+        float line = std::round(y + r.textH + zoom_ * 0.2f);
+        for (float x = std::round(geo_.textX); x < geo_.textX + fullW; x += 3) g_.fill(Rect{x, line, 1, 1}, t.rule.with(0.45f));
     }
     uint16_t hlStrong = 0;
     bool hlOT = false;
@@ -682,17 +752,20 @@ void App::drawRow(ChapterBlock& b, Row& r, float top) {
                 bool direct = hover_.slot == r.slot && hover_.cell == int(ci) && hover_.word == int(wi);
                 if (direct || strongHit) wash(w, t.wash);
             }
+            if (lit < 0.995f) g_.pushOpacity(lit, Rect{x - 4, y - 4, geo_.colW + 8, cell.h + 8});
             g_.text(cell.layout, x, y, t.ink);
+            if (lit < 0.995f) g_.popOpacity();
         }
         x += geo_.colW + geo_.colGap;
     }
     float ma = marginA_.v;
+    Color link = !prefs_.classic ? t.faint : night ? rgb(150, 184, 255) : rgb(0, 0, 160);
     if (ma > 0.01f && (r.leftL || r.rightL || r.leftAll || r.rightAll)) {
         float lineH = 12.5f * 1.5f;
         float dy = (bodyLead * 0.5f + zoom_ * 0.34f) - (lineH * 0.5f + 12.5f * 0.34f);
         float lead = std::clamp(r.lead.v, 0.0f, 1.0f);
         float aAll = ma * lead;
-        float aFew = ma * (1.0f - std::max(std::clamp(focusMix_.v, 0.0f, 1.0f), lead));
+        float aFew = ma * (1.0f - std::max(std::clamp(focusMix_.v, 0.0f, 1.0f), lead)) * (prefs_.classic ? 1.0f : std::clamp(marginShow_.v, 0.0f, 1.0f));
         bool hotRow = hover_.slot == r.slot && hover_.item >= 0;
         auto side = [&](const Layout& few, const Layout& all, float mx, int which, bool rightAlign) {
             if (hotRow && hover_.side == which) {
@@ -705,10 +778,10 @@ void App::drawRow(ChapterBlock& b, Row& r, float top) {
                 }
                 if (lw <= 0) lw = kMarginW;
                 float ux = rightAlign ? mx + kMarginW - lw : mx;
-                g_.fill(Rect{ux, y + dy + hover_.item * lineH + lineH - 3.5f, lw, 1}, withAlpha(t.rubric, ma));
+                g_.fill(Rect{ux, y + dy + hover_.item * lineH + lineH - 3.5f, lw, 1}, withAlpha(prefs_.classic ? link : t.rubric, ma));
             }
-            if (few && aFew > 0.01f) g_.text(few, mx, y + dy, withAlpha(mix(t.faint, t.paper, 0.22f), aFew));
-            if (all && aAll > 0.01f) g_.text(all, mx, y + dy, withAlpha(t.faint, aAll));
+            if (few && aFew > 0.01f) g_.text(few, mx, y + dy, withAlpha(prefs_.classic ? link : mix(t.faint, t.paper, 0.22f), aFew));
+            if (all && aAll > 0.01f) g_.text(all, mx, y + dy, withAlpha(link, aAll));
         };
         side(r.leftL, r.leftAll, geo_.leftX, 1, true);
         side(r.rightL, r.rightAll, geo_.rightX, 2, false);
@@ -726,14 +799,57 @@ void App::drawReader() {
     if (layered) g_.pushOpacity(fade, area);
     float lift = (1.0f - fade) * 10.0f;
     float fullW = geo_.ncol * geo_.colW + (geo_.ncol - 1) * geo_.colGap;
+    bool night = themeMix_.v > 0.5f;
+    if (prefs_.classic) {
+        Color side = night ? rgb(42, 44, 52) : rgb(238, 236, 228);
+        auto divider = [&](float x) {
+            g_.fill(Rect{std::round(x), area.y, 1, area.h}, t.rule.with(0.55f));
+        };
+        if (geo_.margins) {
+            float left = std::round(geo_.gutterX) - 1, right = std::round(geo_.rightX - 10);
+            g_.fill(Rect{area.x, area.y, left - area.x, area.h}, side);
+            g_.fill(Rect{right, area.y, area.r() - right, area.h}, side);
+            divider(left);
+            divider(right);
+        }
+        for (int c = 1; c < geo_.ncol; ++c) divider(geo_.textX + c * (geo_.colW + geo_.colGap) - geo_.colGap * 0.5f);
+        float strip = std::round(geo_.gutterX);
+        g_.fill(Rect{strip, area.y, std::round(geo_.textX - 8) - strip, area.h}, night ? rgb(48, 50, 60) : rgb(228, 226, 218));
+        divider(geo_.textX - 8);
+    }
     for (ChapterBlock& b : blocks_) {
         float by = area.y + b.y - scroll_.v + lift;
         if (by + b.h < area.y - 50 || by > area.b() + 50) continue;
-        float hy = by + zoom_ * 3.4f;
+        float hy = by + zoom_ * (prefs_.classic ? 0.7f : 3.4f);
+        if (prefs_.classic) {
+            float hh = std::round(g_.layoutHeight(b.heading));
+            Rect band{std::round(geo_.gutterX), std::round(hy - 5), std::round(geo_.textX + fullW + 6 - geo_.gutterX), hh + 10};
+            titleBar(Rect{band.x, band.y, band.w, band.h}, L"");
+            g_.text(b.heading, geo_.textX, hy, rgb(255, 255, 255));
+            if (b.bookLine) {
+                Rect note{band.x, std::round(by + b.bookLineY - 7), band.w, std::round(b.bookLineH + 14)};
+                g_.fill(note, night ? rgb(58, 56, 40) : rgb(255, 255, 225));
+                g_.stroke(Rect{note.x + 0.5f, note.y + 0.5f, note.w - 1, note.h - 1}, t.rule, 1);
+                g_.text(b.bookLine, geo_.textX, by + b.bookLineY, t.ink);
+            }
+            for (Row& r : b.rows) {
+                float ry = by + r.y;
+                if (ry + r.h < area.y - 60 || ry > area.b() + 60) continue;
+                drawRow(b, r, ry);
+            }
+            continue;
+        }
         g_.text(b.heading, geo_.textX, hy, t.ink);
-        float ruleY = std::round(hy + g_.layoutHeight(b.heading) + zoom_ * 0.5f) + 0.5f;
-        g_.line(geo_.textX, ruleY, geo_.textX + fullW, ruleY, t.rule, 1);
-        g_.line(geo_.textX, ruleY, geo_.textX + 52, ruleY, t.rubric, 1);
+        if (b.numeral) g_.text(b.numeral, geo_.textX - zoom_ * 0.3f, hy + zoom_ * 1.7f, t.ink);
+        float ruleY = std::round(by + b.headH - (b.bookLine ? b.bookLineH + zoom_ * 1.6f : zoom_ * 0.8f));
+        PathData blade;
+        blade.begin(geo_.textX, ruleY, true);
+        blade.line(geo_.textX + 120, ruleY);
+        blade.line(geo_.textX + 112, ruleY + 4);
+        blade.line(geo_.textX, ruleY + 4);
+        blade.end(true);
+        g_.fillGeometry(g_.geometry(blade), t.rubric);
+        g_.fill(Rect{geo_.textX + 120, ruleY, fullW - 120, 1}, t.rule);
         if (b.bookLine) {
             bool hot = hover_.bookLink && hover_.book == int(lib_.canon.bookOfChapter[b.chapter]);
             g_.text(b.bookLine, geo_.textX, by + b.bookLineY, hot ? t.ink : t.soft);
@@ -904,7 +1020,7 @@ void App::drawRail() {
         float mid = (y0 + y1) * 0.5f;
         if (here) continue;
         if ((y1 - y0) >= 13.5f && mid - lastLabel >= 14.0f && (!curOnShelf || std::fabs(mid - curMid) >= 14.0f)) {
-            g_.label(shortBook(b, lang_), ls, lx + 12, mid - 7.5f, 46, withAlpha(t.faint, 0.85f));
+            g_.label(shortBook(b, lang_), ls, lx + 12, mid - 7.5f, 46, withAlpha(t.faint, 0.85f * std::clamp(railLabel_.v, 0.0f, 1.0f)));
             lastLabel = mid;
         }
     }

@@ -44,6 +44,7 @@ class Calendar {
 public:
     void load(const Library& lib);
     Today day(Tradition t, Date date, Lang lang) const;
+    Today day(Lectionary l, Date date, Lang lang) const;
 
 private:
     struct Row {

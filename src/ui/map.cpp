@@ -576,7 +576,7 @@ static void viewLimits(const Atlas& at, const Rect& area, float& smin, float& sm
 
 void App::flyTo(double minx, double miny, double maxx, double maxy, double minScale) {
     float paneFull = std::clamp(g_.width() * 0.36f, 440.0f, 560.0f);
-    Rect view{geo_.reader.x, geo_.reader.y, g_.width() - geo_.rail.w - (paneOpen_ ? paneFull : 0.0f), geo_.reader.h};
+    Rect view{geo_.reader.x, geo_.reader.y, prefs_.classic ? g_.width() - geo_.reader.x - 6 - (paneOpen_ ? paneWidth() : 0.0f) : g_.width() - geo_.rail.w - (paneOpen_ ? paneFull : 0.0f), geo_.reader.h};
     float smin, smax;
     viewLimits(atlas_, view, smin, smax);
     double w = std::max(1.0, maxx - minx), h = std::max(1.0, maxy - miny);
@@ -631,45 +631,88 @@ void App::mapChapter(int chapter, bool reframe) {
     }
 }
 
-void App::openMap() {
-    if (!atlas_.ready()) { toast(trw("The map file skrif.map is missing.", "Die kaartlêer skrif.map ontbreek.")); return; }
-    if (!engine_) {
-        std::vector<WaterChunk> water;
-        for (int i = 0; i < atlas_.placeCount(); ++i) {
-            const PlaceRec& p = atlas_.place(i);
-            if (!(p.flags & (pflag::Line | pflag::Area))) continue;
-            int rank = p.kjvCount >= 30 ? 2 : p.kjvCount >= 6 ? 1 : 0;
-            auto open = [&](WaterChunk& c) { c.minx = c.miny = 1e18; c.maxx = c.maxy = -1e18; c.rank = rank; c.area = (p.flags & pflag::Area) != 0; };
-            auto grow = [&](WaterChunk& c, const float* pt) {
-                c.minx = std::min(c.minx, double(pt[0])); c.maxx = std::max(c.maxx, double(pt[0]));
-                c.miny = std::min(c.miny, double(pt[1])); c.maxy = std::max(c.maxy, double(pt[1]));
-            };
-            auto ring = [&](WaterChunk& c, const float* pts, uint32_t from, uint32_t to) {
-                for (uint32_t k = from; k < to; ++k) grow(c, pts + k * 2);
-                if (to - from < 2) return;
-                c.path.begin(pts[from * 2] / 1000.0f, pts[from * 2 + 1] / 1000.0f, c.area);
-                for (uint32_t k = from + 1; k < to; ++k) c.path.line(pts[k * 2] / 1000.0f, pts[k * 2 + 1] / 1000.0f);
-                c.path.end(c.area);
-            };
-            if (p.flags & pflag::Area) {
+void App::ensureMapEngine() {
+    if (engine_ || !atlas_.ready()) return;
+    std::vector<WaterChunk> water;
+    for (int i = 0; i < atlas_.placeCount(); ++i) {
+        const PlaceRec& p = atlas_.place(i);
+        if (!(p.flags & (pflag::Line | pflag::Area))) continue;
+        int rank = p.kjvCount >= 30 ? 2 : p.kjvCount >= 6 ? 1 : 0;
+        auto open = [&](WaterChunk& c) { c.minx = c.miny = 1e18; c.maxx = c.maxy = -1e18; c.rank = rank; c.area = (p.flags & pflag::Area) != 0; };
+        auto grow = [&](WaterChunk& c, const float* pt) {
+            c.minx = std::min(c.minx, double(pt[0])); c.maxx = std::max(c.maxx, double(pt[0]));
+            c.miny = std::min(c.miny, double(pt[1])); c.maxy = std::max(c.maxy, double(pt[1]));
+        };
+        auto ring = [&](WaterChunk& c, const float* pts, uint32_t from, uint32_t to) {
+            for (uint32_t k = from; k < to; ++k) grow(c, pts + k * 2);
+            if (to - from < 2) return;
+            c.path.begin(pts[from * 2] / 1000.0f, pts[from * 2 + 1] / 1000.0f, c.area);
+            for (uint32_t k = from + 1; k < to; ++k) c.path.line(pts[k * 2] / 1000.0f, pts[k * 2 + 1] / 1000.0f);
+            c.path.end(c.area);
+        };
+        if (p.flags & pflag::Area) {
+            WaterChunk c;
+            open(c);
+            for (const PartRec& pr : atlas_.parts(i)) ring(c, atlas_.points(pr), 0, pr.count);
+            water.push_back(std::move(c));
+            continue;
+        }
+        for (const PartRec& pr : atlas_.parts(i)) {
+            const float* pts = atlas_.points(pr);
+            for (uint32_t a = 0; a + 1 < pr.count; a += 96) {
                 WaterChunk c;
                 open(c);
-                for (const PartRec& pr : atlas_.parts(i)) ring(c, atlas_.points(pr), 0, pr.count);
+                ring(c, pts, a, std::min(pr.count, a + 97));
                 water.push_back(std::move(c));
-                continue;
-            }
-            for (const PartRec& pr : atlas_.parts(i)) {
-                const float* pts = atlas_.points(pr);
-                for (uint32_t a = 0; a + 1 < pr.count; a += 96) {
-                    WaterChunk c;
-                    open(c);
-                    ring(c, pts, a, std::min(pr.count, a + 97));
-                    water.push_back(std::move(c));
-                }
             }
         }
-        engine_ = std::make_unique<MapEngine>(atlas_, std::move(water), host_ != nullptr);
     }
+    engine_ = std::make_unique<MapEngine>(atlas_, std::move(water), host_ != nullptr);
+}
+
+bool App::quizTiles(float dt) {
+    bool moving = false;
+    for (auto& [k, t] : map_.tiles)
+        if (t.fade.step(dt, 300.0f)) moving = true;
+    if (!engine_ || !engine_->threaded()) return moving;
+    std::vector<TileDone> done;
+    engine_->collect(done);
+    for (TileDone& d : done) {
+        MapTile& t = map_.tiles[d.key];
+        t.bmp = g_.bitmap(kTile, kTile, d.px.data());
+        t.fade.v = 0;
+        t.fade.vel = 0;
+        t.fade.target = 1;
+        t.used = map_.frameNo;
+        moving = true;
+    }
+    return moving;
+}
+
+void App::drawQuizMap(const Rect& area, double cx, double cy, float scale, float alpha) {
+    ensureMapEngine();
+    if (!engine_) return;
+    Rect keepArea = geo_.reader;
+    double keepX = map_.cx, keepY = map_.cy;
+    Spring keepS = map_.logS;
+    geo_.reader = area;
+    map_.cx = cx;
+    map_.cy = cy;
+    map_.logS.snap(std::log2(scale));
+    ++map_.frameNo;
+    g_.pushClip(area);
+    g_.fill(area, withAlpha(theme_.paper, alpha));
+    drawMapTiles(alpha);
+    g_.popClip();
+    geo_.reader = keepArea;
+    map_.cx = keepX;
+    map_.cy = keepY;
+    map_.logS = keepS;
+}
+
+void App::openMap() {
+    if (!atlas_.ready()) { toast(trw("The map file skrif.map is missing.", "Die kaartlêer skrif.map ontbreek.")); return; }
+    ensureMapEngine();
     if (map_.labelAlpha.size() != size_t(atlas_.placeCount())) {
         int n = atlas_.placeCount();
         map_.labelAlpha.assign(n, Spring());
@@ -754,6 +797,7 @@ void App::buildPlaceOcc(int place) {
     for (uint32_t v : atlas_.verses(place)) slots.push_back(v & 0x7FFFFFFFu);
     std::sort(slots.begin(), slots.end());
     slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    slots.erase(std::remove_if(slots.begin(), slots.end(), [&](uint32_t s) { return !shelved(c.ref(int(s)).book); }), slots.end());
     r.posStart.push_back(0);
     for (uint32_t slot : slots) {
         std::vector<std::string> toks;
@@ -1670,9 +1714,7 @@ void App::addPlacesBlock(int vid) {
     if (!atlas_.ready()) return;
     Arr<uint16_t> ids = atlas_.placesIn(vid);
     if (ids.empty()) return;
-    addSpace(22);
-    addText(trw("Places", "Plekke"), 12.5f, Role::Rubric).style.tracking = 0.6f;
-    addSpace(8);
+    addSection(trw("Places", "Plekke"));
     std::wstring text;
     std::vector<std::pair<std::pair<uint32_t, uint32_t>, int>> spans;
     for (uint16_t id : ids) {

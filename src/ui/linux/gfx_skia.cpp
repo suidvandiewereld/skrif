@@ -209,6 +209,8 @@ float Gfx::height() const { return p_->height; }
 float Gfx::scale() const { return p_->scale; }
 double Gfx::presentSeconds() const { return p_->present; }
 void Gfx::setScale(float s) { p_->scale = s; }
+void Gfx::classic(bool) {}
+void Gfx::dialog(bool) {}
 Color Gfx::role(Role r) const { return p_->roles[int(r)]; }
 
 bool Gfx::init(const std::wstring& fontDir, std::string& error) {

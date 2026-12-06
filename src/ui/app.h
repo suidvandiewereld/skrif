@@ -1,9 +1,12 @@
 #pragma once
 #include "../core/atlas.h"
 #include "../core/calendar.h"
+#include "../core/claude.h"
 #include "../core/intros.h"
 #include "../core/library.h"
+#include "../core/notebook.h"
 #include "../core/parallels.h"
+#include "../core/quiz.h"
 #include "../core/readings.h"
 #include "../core/search.h"
 #include "../core/tradition.h"
@@ -39,6 +42,7 @@ struct Marked {
 };
 
 Marked decodeMarked(std::string_view stored, bool wantMap);
+const char* churchStandards(Tradition t, Lang lang);
 
 struct Action {
     enum Kind { None, Go, Word, Strong, WordSearch, Conf, Query, Lemma, Mode, Book, Command, Parallel, Place, Journey, Reading, Expand };
@@ -89,7 +93,7 @@ struct Row {
 struct ChapterBlock {
     int chapter = 0;
     float y = 0, h = 0, headH = 0;
-    Layout heading, bookLine;
+    Layout heading, bookLine, numeral;
     float bookLineY = 0, bookLineH = 0;
     std::vector<Row> rows;
 };
@@ -123,7 +127,7 @@ struct TextEdit {
 };
 
 struct Block {
-    enum Type { Text, Space, Rule, Interlinear, Bars, Rows, Editor, Swatch };
+    enum Type { Text, Space, Rule, Interlinear, Bars, Rows, Editor, Swatch, Renderings };
     Type type = Text;
     std::wstring text;
     TextStyle style;
@@ -339,6 +343,150 @@ struct Onboard {
     int fitLang = -1;
 };
 
+struct Prefs {
+    Apocrypha apocrypha = Apocrypha::Out;
+    bool lutherNT = false;
+    bool vulgate = false;
+    Decalogue decalogue = Decalogue::Reformed;
+    Lectionary lectionary = Lectionary::McCheyne;
+    ConfScope confs = ConfScope::Every;
+    Disputes disputes = Disputes::Open;
+    bool dimSupplied = true, pilcrow = true, headings = true, bookTheme = true;
+    bool xrefs = true, parallels = true, disputed = true, commandments = true, notes = true, confessions = true;
+    int theme = 2;
+    bool classic = false;
+    std::set<std::string> offBar;
+};
+
+struct SetOpt {
+    Layout layout, sub;
+    float x = 0, y = 0, w = 0;
+    int value = 0;
+    std::string code;
+    Spring lit;
+};
+
+struct SetRowUI {
+    int id = 0, kind = 0, section = 0;
+    Layout label, help;
+    std::vector<SetOpt> opts;
+    float y = 0, h = 0, optX = 0, extraY = 0;
+    Spring ux, uy, uw;
+    bool lineSet = false;
+};
+
+struct SetSectionUI {
+    Layout title, nav;
+    float y = 0;
+};
+
+struct ShelfLine {
+    Layout group, books;
+    float h = 0;
+};
+
+struct SettingsUI {
+    bool open = false;
+    Spring t, scroll, nav, shelfFade;
+    std::vector<SetSectionUI> sections;
+    std::vector<SetRowUI> rows;
+    Layout heading, closeL, value;
+    float builtW = -1, builtH = -1, contentH = 0, shelfH = 0;
+    int builtLang = -1, builtPrimary = -2;
+    bool dirty = true, drag = false, closeHot = false, navSet = false, keyed = false;
+    int hoverRow = -1, hoverOpt = -1, hoverNav = -1, focusRow = 0, focusOpt = 0;
+    int shelfKey = -1, shelfOldKey = -1;
+    std::vector<ShelfLine> shelf, shelfOld;
+    Layout sample;
+    float sampleZoom = 0;
+    int samplePrimary = -2;
+    double openedAt = 0;
+};
+
+struct QuizUI {
+    bool open = false, graded = false, practice = false, dueRound = false, lastRight = false, peek = false, week = false, shown = false;
+    int stage = 0, scope = 0, length = 10, book = 0, at = 0, score = 0, hover = 0, hoverBook = -1, doc = -1, hints = 0, field = 0;
+    float scroll = 0, glide = 0, km = 0, downX = 0, downY = 0, bodyH = 0;
+    Spring t, in, grade, chart;
+    std::vector<Question> questions;
+    std::vector<int> missed;
+    std::vector<uint8_t> outcome;
+    std::array<bool, 8> picked{};
+    std::vector<int> seq, deal;
+    std::array<Spring, 8> slot;
+    TextEdit edit, memoEdit;
+    RecallMark recall;
+    bool pinSet = false, mapDown = false, mapMoved = false, mapFit = false;
+    double pinX = 0, pinY = 0, mcx = 0, mcy = 0, grabX = 0, grabY = 0, ax = 0, ay = 0;
+    float apx = 0, apy = 0;
+    bool anchor = false;
+    Spring mlog;
+    Rect mapRect;
+    std::map<int, float> edgeBefore;
+    std::array<int, 8> asked{}, got{};
+    std::vector<std::pair<Rect, int>> hits;
+    std::mt19937 rng{std::random_device{}()};
+};
+
+constexpr int kStageDebateSetup = 4, kStageDebate = 5;
+
+struct DebateUI {
+    int locus = -1, role = 0, length = 6, hover = 0, focus = 0, verdict = 0;
+    bool book = true, waiting = false, judging = false, judged = false, stick = true;
+    TextEdit topic, input, lookup;
+    std::vector<ClaudeTurn> wire;
+    std::string streaming, system;
+    std::wstring error, lookupShown, lookupRef, strongest, weakest, better;
+    std::vector<bool> made;
+    std::vector<int> order;
+    std::vector<std::wstring> study;
+    std::unique_ptr<ClaudeCall> call;
+    float scroll = 0, listScroll = 0, maxScroll = 0, glide = 0, listGlide = 0, inputScroll = 0;
+    std::vector<std::pair<Rect, int>> hits;
+};
+
+struct NoteSpanUI {
+    uint32_t start = 0, len = 0;
+    int type = 0, target = -1;
+    Span span;
+};
+
+struct NoteRowUI {
+    std::wstring text, marker, marginText, key;
+    LineKind kind = LineKind::Blank;
+    int lead = 0, depth = 0, head = 0, marginTone = 0;
+    Layout layout, markerL, quote, margin;
+    std::vector<NoteSpanUI> spans;
+    float y = 0, h = 0, indent = 0, gap = 0, textH = 0, quoteH = 0, size = 0, rule = -1;
+    Span quoted;
+};
+
+struct NoteSnap {
+    std::vector<std::wstring> lines;
+    int line = 0, col = 0;
+};
+
+struct NotesUI {
+    bool open = false, review = false, revealed = false, drag = false, findFocus = false, confirm = false, done = false, dirty = true, follow = false, suggestHeld = false;
+    Spring t, scroll, listScroll, cx, cy, ch, card;
+    int cur = -1, line = 0, col = 0, aLine = 0, aCol = 0, builtFor = -1;
+    float wantX = -1, height = 0, builtW = 0, builtSize = 0, textX = 0, colW = 0, marginX = 0, marginW = 0, listW = 0;
+    bool caretSet = false, touched = false;
+    std::vector<NoteRowUI> rows;
+    std::vector<NoteSnap> undo, redo;
+    int editKind = 0, at = 0, held = 0, seen = 0, hover = 0, hoverRow = -1, hoverSpan = -1, contextRow = -1;
+    double editAt = 0, changedAt = -1, caretAt = 0;
+    TextEdit find, answer;
+    std::vector<int> shown, queue;
+    std::vector<uint8_t> again;
+    RecallMark mark;
+    Layout context;
+    std::wstring contextText;
+    std::vector<std::pair<Rect, int>> hits;
+    std::vector<int> backlinks;
+    Rect editor;
+};
+
 class App {
 public:
     App();
@@ -347,6 +495,7 @@ public:
     void attach(Host* host);
     Gfx& gfx() { return g_; }
     std::string setting(const std::string& name) const { return user_.get(name, ""); }
+    void systemThemeChanged();
     void startInteractive();
     void frame(float dt);
     bool animating() const { return animating_; }
@@ -362,6 +511,10 @@ public:
     void saveState();
     bool shot(const std::wstring& path, int w, int h, float scale, const std::vector<std::wstring>& script, int settle = 150);
     int bench(const std::wstring& outPath, const std::vector<std::wstring>& commands);
+    int frameHit(float x, float y);
+    void framePress(int button);
+    int framePressed() const { return capDown_; }
+    void windowActive(bool on);
 
 private:
     friend struct TextEdit;
@@ -374,6 +527,10 @@ private:
     Readings readings_;
     Calendar calendar_;
     Tradition tradition_ = Tradition::Unset;
+    Prefs prefs_;
+    SettingsUI set_;
+    std::vector<uint8_t> shelfMask_;
+    int queryTranslation_ = 0;
     Shelf shelf_;
     std::vector<int> chapterPos_, posChapter_;
     int readingLocus_ = -1;
@@ -484,6 +641,57 @@ private:
     void computeGeo();
     void draw();
     void setTheme(bool dark, bool animate);
+    void applyStyle();
+    enum class Bevel { Raised, Pressed, Sunken, Field, Thin };
+    struct Button {
+        Rect r;
+        std::wstring label;
+        std::string cmd;
+        bool down = false;
+    };
+    void bevel(const Rect& r, Bevel kind);
+    void titleBar(const Rect& r, const std::wstring& text);
+    void window95(const Rect& r, const std::wstring& title);
+    void scrollBar(const Rect& bar, float at, float page);
+    Rect scrollThumb(const Rect& bar, float at, float page) const;
+    float chromeTop() const;
+    Rect readerBar() const;
+    Rect listBox() const;
+    Rect gridBox() const;
+    float readerAt();
+    void computeRetroGeo();
+    std::vector<Button> toolButtons();
+    Rect menuTitle(int i);
+    Rect menuBox(int i);
+    void runMenu(const std::string& cmd);
+    void drawChrome();
+    void drawMenu();
+    void icon(int which, float x, float y);
+    float paneWidth() const;
+    void drawColumnHeads();
+    Rect paneBar() const;
+    void control(float x, float y, bool round, bool on);
+    bool retroMove(float x, float y);
+    bool retroClick(float x, float y);
+    int retroFrameHit(float x, float y);
+#ifdef _WIN32
+    bool ownTitle_ = true;
+#else
+    bool ownTitle_ = false;
+#endif
+    Spring chromeA_, marginShow_;
+    std::array<Spring, 3> capHot_;
+    Spring capActive_{1, 1, 0};
+    int capDown_ = 0;
+    float capWidth() const;
+    int captionAt(float x, float y) const;
+    bool coverOpen() const;
+    void drawCaption();
+    float lastScroll_ = 0;
+    bool reading_ = false;
+    int menu_ = -1, listFirst_ = 0, listBook_ = -1, gridFirst_ = 0;
+    bool thumbDrag_ = false;
+    float thumbGrab_ = 0;
     void syncChrome();
 
     ChapterBlock buildChapter(int chapter);
@@ -506,6 +714,19 @@ private:
     int railChapterAt(float y);
     float railYOf(int chapter, float frac);
     bool readerHit(float x, float y, Hover& out);
+    struct TopItem {
+        Rect r;
+        std::wstring label;
+        Action act;
+        bool on = false;
+    };
+    struct TopBar {
+        std::vector<TopItem> items;
+        Layout head;
+        Rect headR;
+        float leftEnd = 0, rightStart = 0;
+    };
+    TopBar topBar();
     Action topHit(float x, float y, bool* any = nullptr);
 
     void openPane(PaneMode mode);
@@ -530,6 +751,112 @@ private:
     Block& addText(const std::wstring& text, float size, Role role, float leading = 1.45f);
     void addSpace(float h);
     void addRule();
+    QuizBank quizBank_;
+    QuizDeck quizDeck_;
+    int quizDay() const;
+    QuizUI quiz_;
+    void openQuiz();
+    void closeQuiz();
+    void quizTurn();
+    void quizStart(std::vector<Question> questions);
+    void quizGrade();
+    void quizNext();
+    void quizPick(int i);
+    void quizAct(int hit);
+    void quizMouse(float x, float y, bool click);
+    void quizUp(float x, float y);
+    void quizKey(int vk, bool ctrl, bool shift);
+    void quizChar(wchar_t ch);
+    void quizWheel(float delta);
+    bool quizStep(float dt);
+    void quizHome();
+    void quizDump(const std::wstring& path);
+    QuizSources quizSources();
+    std::vector<int> quizDocs() const;
+    std::vector<Question> quizMemory(bool onlyDue);
+    Question memoQuestion(Span ref);
+    std::wstring spanText(Span sp);
+    Span readingSpan();
+    void memorise(Span sp);
+    float quizEdge(int scope) const;
+    float quizScale() const;
+    void quizFit(const Rect& area);
+    Point quizPoint(double wx, double wy) const;
+    Layout quizRich(const std::wstring& s, const TextStyle& st, float width);
+    float quizText(const std::wstring& s, const TextStyle& st, float x, float y, float width, const Color& col);
+    float quizWidth(const std::wstring& s, const TextStyle& st);
+    float quizLink(const std::wstring& s, float x, float y, int hit, const Color& col, float size = 15.0f);
+    float quizButton(const std::wstring& s, float x, float y, int hit, bool live);
+    void drawQuiz();
+    void drawQuizHome(float top);
+    void drawQuizAsk(float top);
+    void drawQuizDone(float top);
+    void drawQuizMemo(float top);
+    void drawQuizChart(float x, float y, float w, float h);
+    DebateUI debate_;
+    void openDebate();
+    const Objection* debateLocus() const;
+    std::string debateNotes();
+    std::string debateSystem();
+    void debateRequest(bool judge);
+    void debateBegin();
+    void debateSend();
+    int debateExchanges() const;
+    void debateFinish(const std::string& raw);
+    void debateSave();
+    bool debateStep(float dt);
+    void debateDemo(int stage);
+    void debateLookup();
+    void debateAct(int hit);
+    void debateMouse(float x, float y, bool click);
+    void debateWheel(float delta);
+    void debateChar(wchar_t ch);
+    void debateKey(int vk, bool ctrl, bool shift);
+    void drawDebateSetup(float top);
+    void drawDebate(float top);
+    void ensureMapEngine();
+    bool quizTiles(float dt);
+    void drawQuizMap(const Rect& area, double cx, double cy, float scale, float alpha);
+    Notebook notebook_;
+    NotesUI notes_;
+    void openNotes(int note = -1, int line = -1);
+    void closeNotes();
+    void notesSelect(int note, int line);
+    void notesNew(const std::wstring& title);
+    void notesCite(Span sp);
+    bool notesStep(float dt);
+    void notesBuild();
+    void notesBuildRow(NoteRowUI& row, int line, float width, float size);
+    void notesContext();
+    void notesFilter();
+    void notesSnap(int kind);
+    void notesChanged();
+    void notesInsert(const std::wstring& text);
+    bool notesEraseSelection();
+    std::wstring notesSelection();
+    void notesClamp();
+    void notesMove(int line, int col, bool extend);
+    void notesVertical(int dir, bool extend, float distance);
+    void notesEnter();
+    void notesIndent(bool out);
+    void notesBackspace(bool word);
+    bool notesPoint(float x, float y, int& line, int& col, int* span = nullptr);
+    void notesFollowSpan(const NoteRowUI& row, const NoteSpanUI& sp);
+    void notesKey(int vk, bool ctrl, bool shift);
+    void notesChar(wchar_t ch);
+    void notesMouse(float x, float y, bool click, bool dbl, bool shift, bool ctrl);
+    void notesWheel(float delta);
+    void notesAct(int hit);
+    void notesReview();
+    void notesReveal();
+    void notesGrade(bool held);
+    void drawNotes();
+    void drawNotesList(float top, float a);
+    void drawNotesEditor(float top);
+    void drawNotesReview(float top);
+    void addNotebookBlock(int vid);
+    void addSection(const std::wstring& title);
+    void addEntry(const std::wstring& ref, const std::wstring& body, const Action& act);
 
     void openPalette(const std::wstring& seed);
     void closePalette();
@@ -583,6 +910,29 @@ private:
 
     void setTradition(Tradition t);
     void rebuildShelf();
+    void churchDefaults(Tradition t);
+    void loadPrefs();
+    void savePrefs();
+    void applyShelf();
+    void rerunSearches();
+    void refreshReader();
+    bool shelved(int book) const { return book >= 0 && book < int(shelfMask_.size()) && shelfMask_[book]; }
+    bool spanShelved(Span sp) const;
+    bool confShown(uint32_t doc) const;
+    bool barShows(int translation) const;
+    void openSettings();
+    void closeSettings();
+    bool stepSettings(float dt);
+    void buildSettings();
+    void buildShelfPreview(float w);
+    void drawSettings();
+    void settingsMouse(float x, float y, bool click);
+    void settingsKey(int vk, bool ctrl);
+    void settingsWheel(float delta);
+    int settingValue(int id) const;
+    bool settingOn(int id, const SetOpt& o) const;
+    void settingPick(int id, const SetOpt& o);
+    void sliderTo(float x);
     int nextChapter(int ci) const;
     int prevChapter(int ci) const;
     std::vector<uint32_t> orderedCiting(int vid) const;

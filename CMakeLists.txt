@@ -8,12 +8,12 @@ if(WIN32)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_options(/utf-8 /W3 /permissive- /EHsc)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
-    set(PLATFORM_SOURCE src/core/platform_win.cpp)
+    set(PLATFORM_SOURCE src/core/platform_win.cpp src/core/claude_win.cpp)
     set(IMAGE_SOURCE src/tool/image_win.cpp)
 else()
     add_compile_options(-Wall -Wno-sign-compare -Wno-unknown-pragmas -Wno-attributes)
     add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0)
-    set(PLATFORM_SOURCE src/core/platform_posix.cpp)
+    set(PLATFORM_SOURCE src/core/platform_posix.cpp src/core/claude_posix.cpp)
     set(IMAGE_SOURCE src/tool/image_png.cpp)
     find_package(Threads REQUIRED)
     find_package(PNG REQUIRED)
@@ -24,14 +24,21 @@ add_library(core STATIC
     src/core/atlas.cpp
     src/core/calendar.cpp
     src/core/canon.cpp
+    src/core/claude.cpp
     src/core/intros.cpp
     src/core/library.cpp
+    src/core/notebook.cpp
     src/core/parallels.cpp
     src/core/platform.cpp
+    src/core/quiz.cpp
     src/core/readings.cpp
     src/core/search.cpp
     src/core/tradition.cpp
     src/core/userdata.cpp)
+
+if(WIN32)
+    target_link_libraries(core PUBLIC winhttp)
+endif()
 
 add_executable(skrif-pack src/tool/packer.cpp)
 target_link_libraries(skrif-pack PRIVATE core)
@@ -48,10 +55,15 @@ target_link_libraries(skrif-icon PRIVATE core)
 set(UI_SOURCES
     src/ui/app.cpp
     src/ui/church.cpp
+    src/ui/debate.cpp
     src/ui/launch.cpp
     src/ui/map.cpp
+    src/ui/notes.cpp
     src/ui/pane.cpp
+    src/ui/quizview.cpp
     src/ui/reader.cpp
+    src/ui/retro.cpp
+    src/ui/settings.cpp
     src/ui/synopsis.cpp
     src/ui/theme.cpp)
 
